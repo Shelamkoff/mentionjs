@@ -956,7 +956,7 @@ try {
             value: document.getElementById('textarea').value,
             focused: document.activeElement?.id,
             dropdown: !!document.querySelector('.mention-dropdown.active'),
-            expanded: document.getElementById('textarea').getAttribute('aria-expanded'),
+            controls: document.getElementById('textarea').getAttribute('aria-controls'),
             searchStatus: document.getElementById('search-textarea').textContent,
             selection: [document.getElementById('textarea').selectionStart, document.getElementById('textarea').selectionEnd],
         };`),
@@ -1671,6 +1671,169 @@ try {
         (result) => result.span === '@' && result.br,
         'Native trigger after nested BR was not recognized'
     );
+
+    // Shift+Tab leaves the editor by moving to the previous focus target.
+    for (const kind of ['textarea', 'editor']) {
+        await request(base + '/url', 'POST', { url: fixtureUrl });
+        await execute(`
+            const host = document.getElementById(arguments[0]);
+            const previous = document.createElement('button');
+            previous.id = 'previous';
+            previous.textContent = 'Previous field';
+            host.before(previous);
+            host.focus();
+            if (host.tagName !== 'TEXTAREA') window.getSelection().collapse(host, 0);
+            window.__instance = new MentionJS(host, {
+                searchFunction: async () => [{ id: 1, name: 'Alice' }],
+            });
+        `, [kind]);
+        await sendKeys('@');
+        await waitFor(
+            () => execute("return !!document.querySelector('.mention-dropdown.active')"),
+            Boolean, 'Shift+Tab fixture did not open a dropdown for ' + kind
+        );
+        await sendKeys('\uE008\uE004\uE000'); // Shift+Tab
+        const result = await execute(`
+            return {
+                focused: document.activeElement.id,
+                mentions: window.__instance.getMentions(),
+                dropdown: !!document.querySelector('.mention-dropdown'),
+            };
+        `);
+        assert(result.focused === 'previous' && result.mentions.length === 0 && !result.dropdown,
+            'Shift+Tab selected a mention or trapped focus in ' + kind + ': ' + JSON.stringify(result));
+    }
+
+    if (BROWSER === 'chrome') {
+        // A provisional IME value containing a space is not the final query.
+        await request(base + '/url', 'POST', { url: fixtureUrl });
+        await execute(`
+            const editor = document.getElementById('editor');
+            editor.focus();
+            window.getSelection().collapse(editor, 0);
+            window.__queries = [];
+            window.__instance = new MentionJS(editor, {
+                debounceDelay: 0,
+                allowSpacesInQuery: false,
+                searchFunction: async (query) => {
+                    window.__queries.push(query);
+                    return [{ id: 'ishi', name: '石井' }];
+                },
+            });
+        `);
+        await sendKeys('@');
+        await waitFor(
+            () => execute("return !!document.querySelector('.mention-dropdown.active')"),
+            Boolean, 'Native IME fixture did not open a dropdown'
+        );
+        const cdp = (cmd, params) => request(base + '/goog/cdp/execute', 'POST', { cmd, params });
+        for (const text of ['shi ', '石']) {
+            await cdp('Input.imeSetComposition', {
+                text, selectionStart: text.length, selectionEnd: text.length,
+            });
+        }
+        await cdp('Input.insertText', { text: '石' });
+        const ime = await waitFor(
+            () => execute(`
+                const editor = document.getElementById('editor');
+                return {
+                    text: editor.textContent,
+                    query: window.__queries.at(-1),
+                    dropdown: !!document.querySelector('.mention-dropdown.active'),
+                };
+            `),
+            (state) => state.query === '石' && state.dropdown,
+            'Final IME query did not recover from provisional whitespace'
+        );
+        assert(ime.text === '@石', 'Provisional IME text was left in the editor: ' + JSON.stringify(ime));
+
+        for (const boundary of ['start', 'end']) {
+            await request(base + '/url', 'POST', { url: fixtureUrl });
+            await execute(`
+                const editor = document.getElementById('editor');
+                editor.focus();
+                window.__instance = new MentionJS(editor);
+                window.__instance.push({ id: 1, name: 'Alice' });
+                const mention = editor.querySelector('span.mention');
+                const node = mention.firstChild;
+                mention.nextSibling.remove();
+                window.getSelection().collapse(node, arguments[0] === 'start' ? 0 : node.length);
+            `, [boundary]);
+            for (const text of ['shi', '石']) {
+                await cdp('Input.imeSetComposition', {
+                    text, selectionStart: text.length, selectionEnd: text.length,
+                });
+            }
+            await cdp('Input.insertText', { text: '石' });
+            const result = await execute(`
+                const editor = document.getElementById('editor');
+                return { text: editor.textContent, mentions: window.__instance.getMentions() };
+            `);
+            const expected = boundary === 'start' ? '石@Alice' : '@Alice石';
+            assert(result.text === expected && result.mentions.length === 1 && result.mentions[0].id === '1',
+                'Native IME damaged the saved mention at its ' + boundary + ': ' + JSON.stringify(result));
+        }
+
+        // Built-in rendering and clear() work without a Trusted Types policy.
+        await request(base + '/url', 'POST', { url: fixtureUrl });
+        const enforced = await execute(`
+            const policy = document.createElement('meta');
+            policy.httpEquiv = 'Content-Security-Policy';
+            policy.content = "require-trusted-types-for 'script'; trusted-types 'none'";
+            document.head.append(policy);
+            const editor = document.getElementById('editor');
+            editor.focus();
+            window.getSelection().collapse(editor, 0);
+            window.__instance = new MentionJS(editor, {
+                debounceDelay: 0,
+                noResultsText: 'No <b>matches</b>',
+                searchFunction: async (query, page) => {
+                    if (page) return new Promise(resolve => { window.__resolvePage = resolve; });
+                    return query ? { items: [{ id: 1, name: 'Alice' }], nextPageUrl: '/next' } : [];
+                },
+            });
+            try {
+                document.createElement('div').innerHTML = 'Trusted Types control';
+                return false;
+            } catch (error) {
+                return error.name === 'TypeError';
+            }
+        `);
+        assert(enforced, 'Chromium did not enforce the Trusted Types test policy');
+        await sendKeys('@');
+        const blank = await waitFor(
+            () => execute(`
+                const row = document.querySelector('.mention-dropdown.active .mention-no-results .mention-name');
+                return row && { text: row.textContent, markup: !!row.firstElementChild };
+            `),
+            Boolean, 'Default no-results row failed under Trusted Types'
+        );
+        assert(blank.text === 'No <b>matches</b>' && !blank.markup,
+            'No-results text did not render literally under Trusted Types');
+        await sendKeys('a');
+        await waitFor(
+            () => execute("return !!document.querySelector('.mention-dropdown.active [role=option]')"),
+            Boolean, 'Default option failed under Trusted Types'
+        );
+        await sendKeys('\uE015'); // ArrowDown
+        await waitFor(
+            () => execute("return !!document.querySelector('.mention-loading') && typeof window.__resolvePage === 'function'"),
+            Boolean, 'Default pagination loader failed under Trusted Types'
+        );
+        await execute(`
+            window.__resolvePage([{ id: 2, name: 'Bob' }]);
+        `);
+        await waitFor(
+            () => execute("return document.querySelectorAll('.mention-dropdown [role=option]').length"),
+            (count) => count === 2, 'Pagination did not append results under Trusted Types'
+        );
+        const cleared = await execute(`
+            window.__instance.clear();
+            return !document.getElementById('editor').hasChildNodes() &&
+                !document.querySelector('.mention-dropdown');
+        `);
+        assert(cleared, 'clear() failed under Trusted Types');
+    }
 
     await execute('window.__browserSmokePassed = true; return true;');
     console.log(`MentionJS ${BROWSER} ${BUNDLE} smoke tests passed`);

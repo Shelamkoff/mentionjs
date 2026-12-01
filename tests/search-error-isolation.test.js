@@ -18,6 +18,12 @@ function makeTextarea(options) {
     return { field, instance };
 }
 
+function typeQuery(field, query) {
+    field.value = '@' + query;
+    field.setSelectionRange(field.value.length, field.value.length);
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
 describe('search-result and reporting isolation', () => {
     it('handles an item whose ID getter throws without rejecting a public input handler', async () => {
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -73,5 +79,41 @@ describe('search-result and reporting isolation', () => {
         instance._ui.mount('textarea');
         expect(() => instance._ui.render([{ id: 1, name: 'Alice' }], 0)).not.toThrow();
         expect(instance._ui.el.querySelector('.mention-name')?.textContent).toBe('Alice');
+    });
+
+    it('commits the displayed suggestion if the caller reorders its result array', async () => {
+        const users = [{ id: 1, name: 'Alice' }, { id: 2, name: 'Bob' }];
+        const { field, instance } = makeTextarea({ searchFunction: async () => users });
+        field.focus();
+        typeQuery(field, '');
+        const firstOption = await vi.waitFor(() => {
+            const option = document.querySelector('[role="option"]');
+            expect(option?.textContent).toContain('Alice');
+            return option;
+        });
+
+        users.reverse();
+        firstOption.click();
+
+        expect(field.value).toBe('@Alice ');
+        expect(instance.getMentions()).toEqual([{ id: 1, name: 'Alice', start: 0, end: 6 }]);
+    });
+
+    it('keeps a newer query started while reading an earlier result', async () => {
+        const lookup = vi.fn(async (query) => query === '' ? {
+            get items() {
+                typeQuery(field, 'b');
+                return [{ id: 1, name: 'Alice' }];
+            },
+        } : [{ id: 2, name: 'Bob' }]);
+        const { field } = makeTextarea({ debounceDelay: 0, searchFunction: lookup });
+        field.focus();
+        typeQuery(field, '');
+
+        await vi.waitFor(() => {
+            expect(lookup).toHaveBeenLastCalledWith('b', null);
+            expect(document.querySelector('[role="option"]')?.textContent).toContain('Bob');
+        });
+        expect(field.value).toBe('@b');
     });
 });

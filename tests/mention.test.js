@@ -200,7 +200,7 @@ describe('MentionJS behavior invariants', () => {
 
 
 describe('MentionJS interaction consistency', () => {
-    it('keeps ARIA combobox state synchronized with dropdown selection', async () => {
+    it('keeps native textarea semantics and synchronizes the active option', async () => {
         const textarea = document.createElement('textarea');
         document.body.appendChild(textarea);
         const mention = new MentionJS(textarea, {
@@ -216,14 +216,17 @@ describe('MentionJS interaction consistency', () => {
         input(textarea);
 
         await vi.waitFor(() => {
-            expect(textarea.getAttribute('aria-expanded')).toBe('true');
+            expect(document.querySelector('.mention-dropdown.active')).not.toBeNull();
         });
 
         const dropdown = document.querySelector('.mention-dropdown');
         const options = dropdown.querySelectorAll('.mention-item[data-index]');
 
-        expect(textarea.getAttribute('role')).toBe('combobox');
+        expect(textarea.hasAttribute('role')).toBe(false);
+        expect(textarea.hasAttribute('aria-expanded')).toBe(false);
+        expect(textarea.getAttribute('aria-controls')).toBe(dropdown.id);
         expect(dropdown.getAttribute('role')).toBe('listbox');
+        expect(dropdown.getAttribute('aria-label')).toBe('Mention suggestions');
         expect(options[0].getAttribute('role')).toBe('option');
         expect(options[0].getAttribute('aria-selected')).toBe('true');
         expect(textarea.getAttribute('aria-activedescendant')).toBe(options[0].id);
@@ -244,9 +247,35 @@ describe('MentionJS interaction consistency', () => {
             cancelable: true,
         }));
 
-        expect(textarea.getAttribute('aria-expanded')).toBe('false');
+        expect(textarea.hasAttribute('aria-controls')).toBe(false);
         expect(textarea.hasAttribute('aria-activedescendant')).toBe(false);
         mention.destroy();
+    });
+
+    it.each([null, text => {
+        const row = document.createElement('div');
+        row.textContent = text;
+        return row;
+    }])('exposes an empty result as an unavailable option', async renderNoResults => {
+        const textarea = document.createElement('textarea');
+        document.body.appendChild(textarea);
+        const mention = new MentionJS(textarea, {
+            searchFunction: async () => [],
+            renderNoResults,
+        });
+        try {
+            textarea.focus();
+            textarea.value = '@';
+            textarea.setSelectionRange(1, 1);
+            input(textarea);
+            await vi.waitFor(() => expect(document.querySelector('.mention-dropdown.active')).not.toBeNull());
+            const row = document.querySelector('[role="listbox"] [role="option"]');
+            expect(row?.getAttribute('aria-disabled')).toBe('true');
+            expect(row?.textContent).toContain('No results found');
+            expect(textarea.hasAttribute('aria-activedescendant')).toBe(false);
+        } finally {
+            mention.destroy();
+        }
     });
 
     it('uses the hovered dropdown item for the next keyboard commit', async () => {
@@ -662,7 +691,7 @@ describe('MentionJS preserved feature behavior', () => {
         expect(textarea.value).toBe('');
         expect(mention.getMentions()).toEqual([]);
         expect(document.querySelector('.mention-dropdown')).toBeNull();
-        expect(textarea.getAttribute('aria-expanded')).toBe('false');
+        expect(textarea.hasAttribute('aria-controls')).toBe(false);
         mention.destroy();
     });
 
@@ -1749,10 +1778,8 @@ describe('MentionJS composition, paste, and textarea selections', () => {
         expect(event.defaultPrevented).toBe(false);
 
         const selection = window.getSelection();
-        expect(selection.anchorNode).toBe(editor);
-        expect(selection.anchorOffset).toBe(
-            Array.from(editor.childNodes).indexOf(span)
-        );
+        expect(selection.anchorNode.nextSibling).toBe(span);
+        expect(selection.anchorOffset).toBe(0);
         expect(mention.getMentions()).toEqual([{ id: '1', name: 'Alice' }]);
 
         mention.destroy();
@@ -2203,14 +2230,13 @@ describe('MentionJS pending selection lifecycle', () => {
 
 
 describe('MentionJS framework-controlled DOM lifecycle', () => {
-    it('cleans up when an external input listener removes a just-created token', async () => {
+    it('does not search when an external input listener removes a just-created token', () => {
         const editor = document.createElement('div');
         editor.setAttribute('contenteditable', 'true');
         document.body.appendChild(editor);
 
-        const mention = new MentionJS(editor, {
-            searchFunction: async () => [{ id: 1, name: 'Alice' }],
-        });
+        const searchFunction = vi.fn().mockResolvedValue([{ id: 1, name: 'Alice' }]);
+        const mention = new MentionJS(editor, { searchFunction });
 
         editor.addEventListener('input', () => {
             editor.querySelector('span.mention')?.remove();
@@ -2220,15 +2246,9 @@ describe('MentionJS framework-controlled DOM lifecycle', () => {
         setCaret(editor, 0);
         beforeInput(editor, 'insertText', '@');
 
-        await Promise.resolve();
-        await Promise.resolve();
-
+        expect(searchFunction).not.toHaveBeenCalled();
         expect(editor.querySelector('span.mention')).toBeNull();
         expect(document.querySelector('.mention-dropdown')).toBeNull();
-        await vi.waitFor(() => {
-            expect(mention._mentionSpan).toBeNull();
-            expect(mention._h.selectionChange).toBeNull();
-        });
 
         mention.destroy();
     });
@@ -2485,7 +2505,7 @@ describe('MentionJS direct text-node Unicode boundary', () => {
 
 
 describe('MentionJS composition lifecycle', () => {
-    it('moves IME composition before a mention at its left boundary', () => {
+    it('cleans up the IME anchor before a mention when composition ends', () => {
         const editor = document.createElement('div');
         editor.setAttribute('contenteditable', 'true');
         document.body.appendChild(editor);
@@ -2500,11 +2520,13 @@ describe('MentionJS composition lifecycle', () => {
             data: '',
         }));
 
-        const selection = window.getSelection();
-        expect(selection.anchorNode).toBe(editor);
-        expect(selection.anchorOffset).toBe(
-            Array.from(editor.childNodes).indexOf(span)
-        );
+        editor.dispatchEvent(new CompositionEvent('compositionend', {
+            bubbles: true,
+            data: '',
+        }));
+
+        expect(editor.textContent).toBe('@Alice\u00A0');
+        expect(mention.getMentions()).toEqual([{ id: '1', name: 'Alice' }]);
 
         mention.destroy();
     });
@@ -2561,7 +2583,16 @@ describe('MentionJS composition lifecycle', () => {
 
         span.firstChild.textContent = '@a日';
         setCaret(span.firstChild, span.textContent.length);
-        input(editor);
+        editor.dispatchEvent(new InputEvent('input', {
+            bubbles: true,
+            inputType: 'insertCompositionText',
+            data: '日',
+            isComposing: true,
+        }));
+        editor.dispatchEvent(new CompositionEvent('compositionend', {
+            bubbles: true,
+            data: '日',
+        }));
 
         await vi.waitFor(() => {
             expect(searchFunction).toHaveBeenCalledWith('a日', null);
@@ -2688,7 +2719,7 @@ describe('MentionJS stale async UI isolation', () => {
         input(textarea);
 
         expect(document.querySelector('.mention-dropdown.active')).toBeNull();
-        expect(textarea.getAttribute('aria-expanded')).toBe('false');
+        expect(textarea.hasAttribute('aria-controls')).toBe(false);
 
         mention.destroy();
     });
@@ -2896,7 +2927,7 @@ describe('MentionJS detached host lifecycle', () => {
         await Promise.resolve();
 
         expect(document.querySelector('.mention-dropdown')).toBeNull();
-        expect(textarea.getAttribute('aria-expanded')).toBe('false');
+        expect(textarea.hasAttribute('aria-controls')).toBe(false);
 
         mention.destroy();
     });
@@ -4578,7 +4609,7 @@ describe('MentionJS textarea replacement across the caret', () => {
         }));
 
         expect(textarea.value).toBe('hello @Bob rest');
-        expect(textarea.getAttribute('aria-expanded')).toBe('false');
+        expect(textarea.hasAttribute('aria-controls')).toBe(false);
         expect(mention.getMentions()).toEqual([
             { id: 3, name: 'Bob', start: 6, end: 10 },
         ]);
@@ -4655,7 +4686,7 @@ describe('MentionJS silent host mutation race protection', () => {
         await Promise.resolve();
 
         expect(document.querySelector('.mention-dropdown')).toBeNull();
-        expect(textarea.getAttribute('aria-expanded')).toBe('false');
+        expect(textarea.hasAttribute('aria-controls')).toBe(false);
         mention.destroy();
     });
 
@@ -4749,7 +4780,7 @@ describe('MentionJS reentrant custom rendering lifecycle', () => {
 
         await vi.waitFor(() => expect(textarea.value).toBe(''));
         expect(document.querySelector('.mention-dropdown')).toBeNull();
-        expect(textarea.getAttribute('aria-expanded')).toBe('false');
+        expect(textarea.hasAttribute('aria-controls')).toBe(false);
         mention.destroy();
     });
 

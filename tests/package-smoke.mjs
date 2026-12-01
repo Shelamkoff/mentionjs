@@ -1,38 +1,55 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { copyFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { access } from 'node:fs/promises';
-import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-function assert(condition, message) {
-    if (!condition) throw new Error(message);
-}
+const npm = process.env.npm_execpath;
+if (!npm) throw new Error('Run this check with npm run test:package');
+const root = fileURLToPath(new URL('../', import.meta.url));
+const tsc = createRequire(import.meta.url).resolve('typescript/lib/tsc.js');
+const consumer = await mkdtemp(join(tmpdir(), 'mentionjs-package-'));
 
-const root = resolve(import.meta.dirname, '..');
-const distJs = resolve(root, 'dist/mention.min.js');
-const distCss = resolve(root, 'dist/mention.min.css');
-const distTypes = resolve(root, 'dist/mention.d.ts');
+try {
+    const [pack] = JSON.parse(execFileSync(process.execPath, [
+        npm, 'pack', '--json', '--foreground-scripts=false', '--pack-destination', consumer,
+    ], { cwd: root, encoding: 'utf8' }));
+    const files = pack.files.map(({ path }) => path);
+    for (const path of ['mention.js', 'mention.css', 'mention.d.ts', 'dist/mention.min.js', 'dist/mention.min.css', 'dist/mention.d.ts', 'LICENSE']) {
+        assert.ok(files.includes(path), `${path} is missing from the archive`);
+    }
 
-await Promise.all([
-    access(distJs),
-    access(distCss),
-    access(distTypes),
-]);
+    await writeFile(join(consumer, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
+    execFileSync(process.execPath, [
+        npm, 'install', '--ignore-scripts', '--no-audit', '--no-fund', join(consumer, pack.filename),
+    ], { cwd: consumer, stdio: 'inherit' });
+
+    await writeFile(join(consumer, 'runtime.mjs'), `
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
+import MentionJS from '@shelamkoff/mentionjs';
 
 const require = createRequire(import.meta.url);
-const commonJs = require(distJs);
-assert(
-    typeof commonJs === 'function',
-    'CommonJS package entry must export MentionJS constructor'
-);
-
-const esmNamespace = await import(pathToFileURL(distJs).href);
-assert(
-    typeof esmNamespace.default === 'function',
-    'ES module default import must resolve the CommonJS MentionJS constructor'
-);
-assert(
-    esmNamespace.default === commonJs,
-    'CommonJS and ES default imports must resolve the same constructor'
-);
-
-console.log('MentionJS package consumer smoke tests passed');
+assert.equal(typeof MentionJS, 'function');
+assert.equal(typeof MentionJS.create, 'function');
+assert.equal(require('@shelamkoff/mentionjs'), MentionJS);
+assert.equal(typeof require('@shelamkoff/mentionjs/mention.js'), 'function');
+for (const specifier of ['@shelamkoff/mentionjs/mention.css', '@shelamkoff/mentionjs/dist/mention.min.css']) {
+    assert.match(readFileSync(require.resolve(specifier), 'utf8'), /\\.mention-dropdown/);
+}
+`);
+    execFileSync(process.execPath, ['runtime.mjs'], { cwd: consumer, stdio: 'inherit' });
+    await copyFile(join(root, 'tests/package-consumer.mts'), join(consumer, 'consumer.mts'));
+    for (const [module, resolution] of [['NodeNext', 'NodeNext'], ['ESNext', 'Bundler']]) {
+        execFileSync(process.execPath, [
+            tsc, '--noEmit', '--strict', '--target', 'ES2022', '--module', module,
+            '--moduleResolution', resolution, 'consumer.mts',
+        ], { cwd: consumer, stdio: 'inherit' });
+    }
+    console.log(`Installed ${pack.filename}: CommonJS, ESM default import, CSS and strict NodeNext/Bundler declarations passed`);
+} finally {
+    await rm(consumer, { recursive: true, force: true });
+}

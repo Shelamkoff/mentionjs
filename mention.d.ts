@@ -1,5 +1,5 @@
 /**
- * MentionJS v1.0.0
+ * MentionJS v2.0.0
  * Lightweight @-mention autocomplete for textarea and contenteditable
  */
 

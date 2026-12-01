@@ -1,6 +1,6 @@
 {
   "name": "@shelamkoff/mentionjs",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Lightweight @-mention autocomplete for textarea and contenteditable. No dependencies.",
   "main": "dist/mention.min.js",
   "types": "dist/mention.d.ts",
@@ -13,8 +13,10 @@
   "scripts": {
     "test": "vitest run",
     "build": "terser mention.js --compress --mangle --comments false --output dist/mention.min.js && lightningcss --minify mention.css -o dist/mention.min.css && node -e \"require('node:fs').copyFileSync('mention.d.ts','dist/mention.d.ts')\"",
-    "check": "npm test && npm run build",
-    "prepack": "npm run build"
+    "test:package": "node tests/package-smoke.mjs",
+    "check": "npm test && npm run test:package",
+    "prepack": "npm run build",
+    "prepublishOnly": "npm run check"
   },
   "keywords": [
     "mention",
@@ -38,7 +40,8 @@
   "devDependencies": {
     "jsdom": "30.1.1",
     "lightningcss-cli": "1.33.0",
-    "terser": "5.51.2",
+    "terser": "5.51.4",
+    "typescript": "5.8.3",
     "vitest": "5.0.3"
   },
   "allowScripts": {

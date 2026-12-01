@@ -1,0 +1,254 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import MentionJS from '../mention.js';
+
+let instance;
+
+afterEach(() => {
+    instance?.destroy();
+    instance = null;
+    document.body.replaceChildren();
+});
+
+function makeHost(mode = 'contenteditable') {
+    const host = document.createElement(mode === 'textarea' ? 'textarea' : 'div');
+    if (mode === 'contenteditable') host.setAttribute('contenteditable', 'true');
+    document.body.append(host);
+    host.focus();
+    return host;
+}
+
+function typeTrigger(host) {
+    if (host.tagName === 'TEXTAREA') {
+        host.value = '@';
+        host.setSelectionRange(1, 1);
+        host.dispatchEvent(new Event('input', { bubbles: true }));
+        return;
+    }
+    window.getSelection().collapse(host, 0);
+    host.dispatchEvent(new InputEvent('beforeinput', {
+        bubbles: true,
+        cancelable: true,
+        inputType: 'insertText',
+        data: '@',
+    }));
+}
+
+describe('contenteditable input listener lifecycle', () => {
+    it.each(['clear', 'destroy'])('does not start search if an input listener calls %s()', (operation) => {
+        const editor = makeHost();
+
+        const searchFunction = vi.fn(() => new Promise(() => {}));
+        instance = new MentionJS(editor, { searchFunction });
+        editor.addEventListener('input', () => instance[operation](), { once: true });
+
+        typeTrigger(editor);
+
+        expect(searchFunction).not.toHaveBeenCalled();
+        expect(document.querySelector('[role="listbox"]')).toBeNull();
+        expect(editor.textContent).toBe(operation === 'clear' ? '' : '@');
+        expect(editor.getAttribute('aria-expanded')).toBe(operation === 'clear' ? 'false' : null);
+    });
+});
+
+describe('host-canceled editing events', () => {
+    it('does not insert or search for a canceled contenteditable trigger', () => {
+        const editor = makeHost();
+        editor.addEventListener('beforeinput', (event) => event.preventDefault());
+        const searchFunction = vi.fn().mockResolvedValue([]);
+        instance = new MentionJS(editor, { searchFunction });
+
+        typeTrigger(editor);
+
+        expect(editor.textContent).toBe('');
+        expect(searchFunction).not.toHaveBeenCalled();
+    });
+
+    it.each(['textarea', 'contenteditable'])('leaves the selection open after a canceled Enter in %s', async (mode) => {
+        const host = makeHost(mode);
+        host.addEventListener('keydown', (event) => event.preventDefault());
+        instance = new MentionJS(host, {
+            searchFunction: async () => [{ id: 1, name: 'Alice' }],
+        });
+
+        typeTrigger(host);
+        await vi.waitFor(() => expect(document.querySelector('[role="option"]')).not.toBeNull());
+        host.dispatchEvent(new KeyboardEvent('keydown', {
+            key: 'Enter', bubbles: true, cancelable: true,
+        }));
+
+        expect(instance.getMentions()).toEqual([]);
+        expect(document.querySelector('[role="option"]')).not.toBeNull();
+    });
+});
+
+describe('contenteditable editing-host ownership', () => {
+    it('does not process input from an independently editable island', async () => {
+        const outer = makeHost();
+        const boundary = document.createElement('div');
+        boundary.setAttribute('contenteditable', 'false');
+        const inner = document.createElement('div');
+        inner.setAttribute('contenteditable', 'true');
+        boundary.append(inner);
+        outer.append(boundary);
+        const outerSearch = vi.fn().mockResolvedValue([{ id: 1, name: 'Outer' }]);
+        const outerInstance = new MentionJS(outer, { searchFunction: outerSearch });
+        try {
+            instance = new MentionJS(inner, {
+                searchFunction: async () => [{ id: 2, name: 'Inner' }],
+            });
+            inner.focus();
+            typeTrigger(inner);
+            await vi.waitFor(() => expect(inner.getAttribute('aria-expanded')).toBe('true'));
+
+            expect(outerSearch).not.toHaveBeenCalled();
+            expect(outer.getAttribute('aria-expanded')).toBe('false');
+            expect(document.querySelectorAll('[role="option"]')).toHaveLength(1);
+            expect(document.querySelector('[role="option"]').textContent).toContain('Inner');
+        } finally {
+            outerInstance.destroy();
+        }
+    });
+
+    it('leaves a selection outside the editing host untouched', () => {
+        const editor = makeHost();
+        const other = makeHost();
+        other.textContent = 'Other editor';
+        window.getSelection().collapse(other.firstChild, 0);
+        const searchFunction = vi.fn().mockResolvedValue([]);
+        instance = new MentionJS(editor, { searchFunction });
+
+        const event = new InputEvent('beforeinput', {
+            bubbles: true, cancelable: true, inputType: 'insertText', data: '@',
+        });
+        editor.dispatchEvent(event);
+
+        expect(event.defaultPrevented).toBe(false);
+        expect(other.textContent).toBe('Other editor');
+        expect(searchFunction).not.toHaveBeenCalled();
+    });
+});
+
+describe('contenteditable stale results', () => {
+    function rewriteToken(host) {
+        const token = host.querySelector('.mention').firstChild;
+        token.textContent = '@Controlled';
+        window.getSelection().collapse(token, token.length);
+    }
+
+    it('does not present results after a framework silently rewrites the pending token', async () => {
+        const editor = makeHost();
+        const { promise, resolve } = Promise.withResolvers();
+        instance = new MentionJS(editor, { searchFunction: () => promise });
+        typeTrigger(editor);
+
+        rewriteToken(editor);
+        resolve([{ id: 1, name: 'Alice' }]);
+        await new Promise((complete) => setTimeout(complete, 0));
+
+        expect(editor.textContent).toBe('@Controlled');
+        expect(editor.getAttribute('aria-expanded')).toBe('false');
+        expect(document.querySelector('[role="option"]')).toBeNull();
+    });
+
+    it.each(['pointer', 'keyboard'])('does not overwrite a silently rewritten token through %s selection', async (method) => {
+        const editor = makeHost();
+        instance = new MentionJS(editor, {
+            searchFunction: async () => [{ id: 1, name: 'Alice' }],
+        });
+        typeTrigger(editor);
+        await vi.waitFor(() => expect(editor.getAttribute('aria-expanded')).toBe('true'));
+
+        rewriteToken(editor);
+        if (method === 'pointer') {
+            document.querySelector('[role="option"]').click();
+        } else {
+            editor.dispatchEvent(new KeyboardEvent('keydown', {
+                key: 'Enter', bubbles: true, cancelable: true,
+            }));
+        }
+
+        expect(editor.textContent).toBe('@Controlled');
+        expect(editor.getAttribute('aria-expanded')).toBe('false');
+        expect(instance.getMentions()).toEqual([]);
+    });
+});
+
+describe('contenteditable search cancellation callbacks', () => {
+    function dismiss(editor) {
+        editor.dispatchEvent(new KeyboardEvent('keydown', {
+            key: 'Escape', bubbles: true, cancelable: true,
+        }));
+    }
+
+    it('preserves host attributes when an abort observer destroys the instance', () => {
+        const editor = makeHost();
+        editor.setAttribute('aria-expanded', 'true');
+        instance = new MentionJS(editor, {
+            searchFunction(query, page, { signal }) {
+                signal.addEventListener('abort', () => instance.destroy(), { once: true });
+                return new Promise(() => {});
+            },
+        });
+        typeTrigger(editor);
+
+        dismiss(editor);
+
+        expect(editor.getAttribute('aria-expanded')).toBe('true');
+        expect(editor.querySelector('.mention')).toBeNull();
+        expect(() => instance.getMentions()).toThrow(/destroyed/);
+    });
+
+    it('keeps a new editor search started by an abort observer', async () => {
+        const editor = makeHost();
+        let isFirstRequest = true;
+        instance = new MentionJS(editor, {
+            searchFunction(query, page, { signal }) {
+                if (!isFirstRequest) return Promise.resolve([{ id: 2, name: 'Bob' }]);
+                isFirstRequest = false;
+                signal.addEventListener('abort', () => {
+                    editor.textContent = '';
+                    typeTrigger(editor);
+                }, { once: true });
+                return new Promise(() => {});
+            },
+        });
+        typeTrigger(editor);
+
+        dismiss(editor);
+
+        await vi.waitFor(() => {
+            expect(document.querySelector('[role="option"]')?.textContent).toContain('Bob');
+        });
+        expect(editor.textContent).toBe('@');
+    });
+
+    it('allows an abort observer to mount the replacement instance during destruction', () => {
+        const editor = makeHost();
+        let replacement;
+        let mountError;
+        instance = new MentionJS(editor, {
+            searchFunction(query, page, { signal }) {
+                signal.addEventListener('abort', () => {
+                    try {
+                        replacement = new MentionJS(editor);
+                    } catch (error) {
+                        mountError = error;
+                    }
+                }, { once: true });
+                return new Promise(() => {});
+            },
+        });
+        typeTrigger(editor);
+
+        try {
+            instance.destroy();
+
+            expect(mountError).toBeUndefined();
+            expect(replacement?.getMentions()).toEqual([]);
+            expect(editor.getAttribute('role')).toBe('combobox');
+        } finally {
+            replacement?.destroy();
+        }
+    });
+});

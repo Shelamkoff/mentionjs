@@ -1,5 +1,5 @@
 /*!
- * MentionJS v1.0.0
+ * MentionJS v2.0.0
  * Lightweight @-mention autocomplete for textarea and contenteditable
  * MIT License
  */
@@ -47,22 +47,19 @@
         ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
         : null;
 
-    function graphemeSegments(str) {
+    function graphemeAt(str, offset) {
+        if (offset < 0 || offset >= str.length) return null;
         if (graphemeSegmenter) {
-            return Array.from(graphemeSegmenter.segment(str), ({ segment, index }) => ({
-                segment,
-                start: index,
-                end: index + segment.length,
-            }));
+            const { segment, index } = graphemeSegmenter.segment(str).containing(offset);
+            return { segment, start: index, end: index + segment.length };
         }
 
         // Preserve common extended graphemes on runtimes without Intl.Segmenter.
-        const segments = [];
         let index = 0;
         let start = 0;
         let cluster = '';
         let regionalCount = 0;
-        for (const unit of Array.from(str)) {
+        for (const unit of str) {
             const regional = /\p{Regional_Indicator}/u.test(unit);
             const extend = /\p{Mark}/u.test(unit) ||
                 /\p{Emoji_Modifier}/u.test(unit);
@@ -72,7 +69,7 @@
                 (regional && regionalCount === 1)
             );
             if (!joins && cluster) {
-                segments.push({ segment: cluster, start, end: index });
+                if (offset < index) return { segment: cluster, start, end: index };
                 start = index;
                 cluster = '';
                 regionalCount = 0;
@@ -82,41 +79,16 @@
             else if (!extend && unit !== '\u200D') regionalCount = 0;
             index += unit.length;
         }
-        if (cluster) segments.push({ segment: cluster, start, end: index });
-        return segments;
-    }
-
-    function countGraphemes(str) {
-        return graphemeSegments(str).length;
+        return { segment: cluster, start, end: index };
     }
 
     function removeGraphemeBefore(str, offset) {
-        if (offset <= 0) return { text: str, offset };
-
-        const segments = graphemeSegments(str);
-        let target = null;
-        for (const segment of segments) {
-            if (segment.start < offset && segment.end >= offset) {
-                target = segment;
-                break;
-            }
-            if (segment.end <= offset) target = segment;
-        }
-
-        if (!target) return { text: str, offset };
-
-        return {
-            text: str.substring(0, target.start) + str.substring(target.end),
-            offset: target.start,
-        };
+        if (offset <= 0 || !str) return { text: str, offset };
+        return removeGraphemeAt(str, Math.min(str.length, offset) - 1);
     }
 
     function removeGraphemeAt(str, offset) {
-        if (offset >= str.length) return { text: str, offset };
-
-        const target = graphemeSegments(str).find(
-            (segment) => segment.start <= offset && segment.end > offset
-        );
+        const target = graphemeAt(str, offset);
         if (!target) return { text: str, offset };
 
         return {
@@ -152,10 +124,16 @@
         return el;
     }
 
-    function escapeHtml(str) {
-        return String(str).replace(/[&<>"']/g, (s) => (
-            { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[s]
-        ));
+    function createStatusRow(className, icon, message) {
+        const row = createElement('div', className);
+        const placeholder = createElement('div', 'mention-avatar-placeholder');
+        placeholder.textContent = icon;
+        const info = createElement('div', 'mention-info');
+        const label = createElement('div', 'mention-name');
+        label.textContent = message;
+        info.appendChild(label);
+        row.append(placeholder, info);
+        return row;
     }
 
     function followingSeparator(text) {
@@ -212,6 +190,7 @@
             this._el.dataset.mentionType = type;
             this._el.id = this._id;
             this._el.setAttribute('role', 'listbox');
+            this._el.setAttribute('aria-label', 'Mention suggestions');
             document.body.appendChild(this._el);
             return this._el;
         }
@@ -219,7 +198,7 @@
         render(items, selectedIndex) {
             const root = this._el;
             if (!root) return;
-            root.innerHTML = '';
+            root.replaceChildren();
 
             if (items.length === 0) {
                 const emptyRow = this._buildNoResults();
@@ -282,7 +261,7 @@
                 el.appendChild(img);
             } else {
                 const placeholder = createElement('div', 'mention-avatar-placeholder');
-                const firstGrapheme = graphemeSegments(data.name || '?')[0]?.segment || '?';
+                const firstGrapheme = graphemeAt(data.name || '?', 0).segment;
                 placeholder.textContent = firstGrapheme.toUpperCase();
                 el.appendChild(placeholder);
             }
@@ -303,24 +282,12 @@
         }
 
         _buildNoResults() {
-            if (this._options.renderNoResults) {
-                const custom = this._safeRender('renderNoResults', this._options.noResultsText);
-                if (custom instanceof HTMLElement) {
-                    if (!custom.hasAttribute('role')) custom.setAttribute('role', 'status');
-                    custom.setAttribute('aria-live', 'polite');
-                    return custom;
-                }
-            }
-
-            const el = createElement('div', 'mention-item mention-no-results');
-            el.setAttribute('role', 'status');
+            const text = this._options.noResultsText;
+            const custom = this._options.renderNoResults ? this._safeRender('renderNoResults', text) : null;
+            const el = custom instanceof HTMLElement ? custom : createStatusRow('mention-item mention-no-results', '?', text);
+            el.setAttribute('role', 'option');
+            el.setAttribute('aria-disabled', 'true');
             el.setAttribute('aria-live', 'polite');
-            el.innerHTML = `
-                <div class="mention-avatar-placeholder">?</div>
-                <div class="mention-info">
-                    <div class="mention-name">${escapeHtml(this._options.noResultsText)}</div>
-                </div>
-            `;
             return el;
         }
 
@@ -362,12 +329,7 @@
             const loader = createElement('div', 'mention-loading');
             loader.setAttribute('role', 'status');
             loader.setAttribute('aria-live', 'polite');
-            loader.innerHTML = `
-                <div class="mention-item">
-                    <div class="mention-avatar-placeholder">⏳</div>
-                    <div class="mention-info"><div class="mention-name">Loading...</div></div>
-                </div>
-            `;
+            loader.appendChild(createStatusRow('mention-item', '⏳', 'Loading...'));
             root.appendChild(loader);
         }
 
@@ -489,6 +451,11 @@
             // Allocate ownership before cancelling the previous request:
             // abort listeners can synchronously cancel or start another search.
             const requestId = ++this._requestId;
+            const reportFailure = (message, detail) => {
+                if (requestId !== this._requestId) return null;
+                warnSafely(message, detail);
+                return requestId === this._requestId ? SEARCH_FAILED : null;
+            };
             if (!nextPageUrl) {
                 this._currentQuery = query;
                 this._cancelDebounce();
@@ -560,8 +527,7 @@
                 ) {
                     return null;
                 }
-                warnSafely('MentionJS: search failed', err);
-                return SEARCH_FAILED;
+                return reportFailure('MentionJS: search failed', err);
             }
 
             if (requestId !== this._requestId) return null;
@@ -575,29 +541,29 @@
                     Object.prototype.hasOwnProperty.call(raw, 'items');
 
                 if (!isArrayResult && !isObjectResult) {
-                    warnSafely('MentionJS: searchFunction returned an invalid result', raw);
-                    return SEARCH_FAILED;
+                    return reportFailure('MentionJS: searchFunction returned an invalid result', raw);
                 }
 
-                const items = isArrayResult ? raw : raw.items;
+                const sourceItems = isArrayResult ? raw : raw.items;
+                // Keep result indexes stable even if the caller reuses its array.
+                const items = Array.isArray(sourceItems) ? Array.from(sourceItems) : null;
                 const next = isArrayResult ? null : (raw.nextPageUrl ?? null);
-                const validItems =
-                    Array.isArray(items) &&
-                    items.every((item) => (
-                        item !== null &&
-                        typeof item === 'object' &&
-                        (typeof item.id === 'string' ||
-                         (typeof item.id === 'number' && Number.isFinite(item.id))) &&
-                        typeof item.name === 'string' &&
-                        (item.avatar === undefined || typeof item.avatar === 'string') &&
-                        (item.details === undefined || typeof item.details === 'string')
-                    ));
+                const validItems = items?.every((item) => (
+                    item !== null &&
+                    typeof item === 'object' &&
+                    (typeof item.id === 'string' ||
+                     (typeof item.id === 'number' && Number.isFinite(item.id))) &&
+                    typeof item.name === 'string' &&
+                    (item.avatar === undefined || typeof item.avatar === 'string') &&
+                    (item.details === undefined || typeof item.details === 'string')
+                ));
 
                 if (!validItems || (next !== null && typeof next !== 'string')) {
-                    warnSafely('MentionJS: searchFunction returned an invalid result', raw);
-                    return SEARCH_FAILED;
+                    return reportFailure('MentionJS: searchFunction returned an invalid result', raw);
                 }
 
+                // A caller-owned result getter can synchronously start a newer request.
+                if (requestId !== this._requestId) return null;
                 this._nextPageUrl = next;
                 this._items = nextPageUrl ? [...this._items, ...items] : items;
 
@@ -605,8 +571,7 @@
             } catch (error) {
                 // Reactive/proxy results may throw from property access or iteration.
                 // Treat them as invalid results instead of rejecting the input handler.
-                warnSafely('MentionJS: searchFunction returned an invalid result', error);
-                return SEARCH_FAILED;
+                return reportFailure('MentionJS: searchFunction returned an invalid result', error);
             }
         }
 
@@ -890,7 +855,7 @@
 
             if (
                 typeof this._opts.trigger !== 'string' ||
-                countGraphemes(this._opts.trigger) !== 1 ||
+                graphemeAt(this._opts.trigger, 0)?.end !== this._opts.trigger.length ||
                 /\s/u.test(this._opts.trigger)
             ) {
                 throw new Error('MentionJS: trigger must be exactly one non-whitespace grapheme');
@@ -953,6 +918,7 @@
             this._nativeBoundaryMarker = null;
             this._dismissedTextareaStart = null;
             this._isComposing = false;
+            this._compositionChanged = false;
             this._destroyed = false;
 
             this._h = {};
@@ -992,11 +958,10 @@
                 this._a11yOriginal[name] = this._el.getAttribute(name);
             });
 
-            if (!this._el.hasAttribute('role')) this._el.setAttribute('role', 'combobox');
+            if (!this._isTextarea && !this._el.hasAttribute('role')) this._el.setAttribute('role', 'combobox');
             this._el.setAttribute('aria-autocomplete', 'list');
             this._el.setAttribute('aria-haspopup', 'listbox');
-            this._el.setAttribute('aria-controls', this._dropdownId);
-            this._el.setAttribute('aria-expanded', 'false');
+            this._setExpanded(false);
         }
 
         _restoreAccessibility() {
@@ -1007,8 +972,17 @@
         }
 
         _setExpanded(expanded) {
-            this._el.setAttribute('aria-expanded', expanded ? 'true' : 'false');
-            if (!expanded) this._el.removeAttribute('aria-activedescendant');
+            if (this._el.getAttribute('role') === 'combobox') {
+                this._el.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+            } else {
+                this._el.removeAttribute('aria-expanded');
+            }
+            if (expanded) {
+                this._el.setAttribute('aria-controls', this._dropdownId);
+            } else {
+                this._el.removeAttribute('aria-controls');
+                this._el.removeAttribute('aria-activedescendant');
+            }
         }
 
         _syncActiveDescendant() {
@@ -1024,36 +998,46 @@
         }
 
         _bindElementEvents() {
+            // An editable island can be nested inside a non-editable part of
+            // another host. Its events must belong only to that island.
+            const onHost = (handler) => (event) => {
+                if (event.target === this._el) handler(event);
+            };
             // A blur must not restore a selection inside the old host:
             // setBaseAndExtent() can focus that editor again in browsers.
             this._h.blur = () => {
                 // A host can lose focus without receiving compositionend.
                 // Never carry an abandoned IME session into the next focus.
                 this._isComposing = false;
+                this._compositionChanged = false;
                 this._clearNativeBoundaryMarker();
                 this._closeDropdown(false);
             };
 
-            this._h.compositionstart = () => { this._isComposing = true; };
-            this._h.compositionend = () => { this._isComposing = false; };
+            this._h.compositionstart = onHost(() => { this._isComposing = true; });
+            this._h.compositionend = onHost((event) => {
+                this._isComposing = false;
+                this._clearNativeBoundaryMarker();
+                if (this._compositionChanged) this._h.input(event);
+            });
             this._el.addEventListener('compositionend', this._h.compositionend);
 
             if (this._isTextarea) {
                 this._el.addEventListener('compositionstart', this._h.compositionstart);
                 this._h.beforeinput = (e) => this._onTextareaBeforeInput(e);
-                this._h.input = () => this._onTextareaInput();
+                this._h.input = (event) => this._onTextareaInput(event);
                 this._h.keydown = (e) => this._onTextareaKeydown(e);
                 this._el.addEventListener('beforeinput', this._h.beforeinput);
                 this._el.addEventListener('input', this._h.input);
                 this._el.addEventListener('keydown', this._h.keydown);
             } else {
-                this._h.beforeinput = (e) => this._onBeforeInput(e);
-                this._h.input = () => this._onContentEditableInput();
-                this._h.keydown = (e) => this._onContentEditableKeydown(e);
-                this._h.compositionstart = () => {
+                this._h.beforeinput = onHost((e) => this._onBeforeInput(e));
+                this._h.input = onHost((event) => this._onContentEditableInput(event));
+                this._h.keydown = onHost((e) => this._onContentEditableKeydown(e));
+                this._h.compositionstart = onHost(() => {
                     this._isComposing = true;
                     this._onContentEditableCompositionStart();
-                };
+                });
                 this._el.addEventListener('beforeinput', this._h.beforeinput);
                 this._el.addEventListener('input', this._h.input);
                 this._el.addEventListener('keydown', this._h.keydown);
@@ -1175,6 +1159,7 @@
         }
 
         _onSelectionChange() {
+            if (this._isComposing) return;
             const hasActiveContext =
                 !!this._ui.el ||
                 this._mentionStart !== null ||
@@ -1216,8 +1201,8 @@
                 return;
             }
 
-            const span = this._getMentionSpan(window.getSelection());
-            if (!span || span !== this._mentionSpan) {
+            const sel = window.getSelection();
+            if (!sel?.isCollapsed || this._getMentionSpan(sel) !== this._mentionSpan) {
                 this._closeDropdown();
             }
         }
@@ -1238,16 +1223,22 @@
         }
 
         _onTextareaBeforeInput(e) {
+            if (e.defaultPrevented) return;
             this._textareaMentions.captureEdit(this._el, e);
         }
 
-        async _onTextareaInput() {
+        async _onTextareaInput(e) {
             if (this._suppressNextInput) {
                 this._suppressNextInput = false;
                 return;
             }
 
             this._textareaMentions.reconcile(this._el.value);
+            if (this._isComposing || e?.isComposing) {
+                this._compositionChanged = true;
+                return;
+            }
+            this._compositionChanged = false;
 
             const pos = this._el.selectionStart;
             const hasSelection = this._el.selectionStart !== this._el.selectionEnd;
@@ -1285,7 +1276,7 @@
 
         _onTextareaKeydown(e) {
             // Enter and navigation keys may belong to an active IME conversion.
-            if (e.isComposing || this._isComposing) return;
+            if (e.defaultPrevented || e.isComposing || this._isComposing) return;
             if (e.key === 'Escape' && (this._ui.el || this._mentionStart !== null)) {
                 e.preventDefault();
                 this._dismissedTextareaStart = this._mentionStart;
@@ -1310,42 +1301,45 @@
         }
 
         _onContentEditableCompositionStart() {
+            this._clearNativeBoundaryMarker();
             const sel = window.getSelection();
             const span = this._getMentionSpan(sel);
             if (!span || !sel?.isCollapsed) return;
 
             const text = span.textContent || '';
             const cursor = this._textOffsetInMention(span, sel);
+            const isCommitted = span.hasAttribute('data-mention-id') &&
+                span.hasAttribute('data-mention-name');
 
             if (cursor === 0) {
                 // Move the selection while the token is still connected.
                 // Closing a pending token replaces its span with a text node.
-                setCaretBeforeNode(span);
+                if (isCommitted) this._insertNativeBoundaryMarker(span, true);
+                else setCaretBeforeNode(span);
                 this._closeDropdown();
                 return;
             }
 
-            const isCommitted =
-                span.hasAttribute('data-mention-id') &&
-                span.hasAttribute('data-mention-name');
-
             if (isCommitted && cursor === text.length) {
                 const next = span.nextSibling;
-                if (next?.nodeType === Node.TEXT_NODE) {
+                if (next?.nodeType === Node.TEXT_NODE && next.length > 0) {
                     setCaretAt(next, 0);
                 } else {
-                    const textNode = document.createTextNode('');
-                    span.after(textNode);
-                    setCaretAt(textNode, 0);
+                    this._insertNativeBoundaryMarker(span, false);
                 }
                 this._closeDropdown();
             }
         }
 
         async _onBeforeInput(e) {
+            if (e.defaultPrevented || this._isComposing || e.isComposing) return;
             this._clearNativeBoundaryMarker();
             this._nativeTriggerPending = false;
             const sel = window.getSelection();
+            if (!sel?.rangeCount || !this._el.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+                this._closeDropdown(false);
+                return;
+            }
             const span = this._getMentionSpan(sel);
 
             if (span) {
@@ -1369,6 +1363,12 @@
                 const newSpan = this._insertMentionSpan(sel);
                 this._mentionSpan = newSpan;
                 this._dispatchContentEditableInput('insertText', this._opts.trigger);
+                // Input listeners may clear, destroy, or replace the active token.
+                if (this._mentionSpan !== newSpan) return;
+                if (!newSpan.isConnected || !this._el.contains(newSpan)) {
+                    this._closeDropdown();
+                    return;
+                }
                 const items = await this._search('');
                 if (items === null) return;
                 if (items === SEARCH_FAILED) {
@@ -1454,11 +1454,7 @@
                 return false;
             }
 
-            const node = document.createTextNode('\u200B');
-            next.before(node);
-            setCaretAt(node, 0);
-            const marker = { node, next, timeout: null };
-            this._nativeBoundaryMarker = marker;
+            const marker = this._insertNativeBoundaryMarker(next, true);
             // A third-party beforeinput listener can cancel the insertion;
             // clean up even if no native input event follows.
             marker.timeout = setTimeout(() => {
@@ -1469,23 +1465,40 @@
             return true;
         }
 
+        _insertNativeBoundaryMarker(span, before) {
+            const node = document.createTextNode('\u200B');
+            if (before) span.before(node);
+            else span.after(node);
+            const marker = { node, span, before, timeout: null };
+            this._nativeBoundaryMarker = marker;
+            setCaretAt(node, before ? 0 : 1);
+            return marker;
+        }
+
         _clearNativeBoundaryMarker() {
             const marker = this._nativeBoundaryMarker;
             if (!marker) return;
             this._nativeBoundaryMarker = null;
             clearTimeout(marker.timeout);
-            const adjacent = marker.next?.previousSibling;
+            const adjacent = marker.before ? marker.span.previousSibling : marker.span.nextSibling;
             const node = marker.node.isConnected ? marker.node :
                 adjacent?.nodeType === Node.TEXT_NODE ? adjacent : null;
             if (!node) return;
-            const index = node.textContent.lastIndexOf('\u200B');
+            const index = marker.before ? node.data.lastIndexOf('\u200B') : node.data.indexOf('\u200B');
             if (index >= 0) node.deleteData(index, 1);
             if (node.textContent.length === 0) node.remove();
         }
 
-        async _onContentEditableInput() {
-            this._clearNativeBoundaryMarker();
+        async _onContentEditableInput(e) {
             if (this._suppressSyntheticContentEditableInput) return;
+            // Provisional IME text may contain separators absent from the
+            // finalized value. Replacing the token now cancels the IME range.
+            if (this._isComposing || e.isComposing) {
+                this._compositionChanged = true;
+                return;
+            }
+            this._clearNativeBoundaryMarker();
+            this._compositionChanged = false;
 
             const pendingNativeTrigger = this._nativeTriggerPending;
             this._nativeTriggerPending = false;
@@ -1844,14 +1857,14 @@
 
         async _onContentEditableKeydown(e) {
             // Do not intercept Enter, Escape or arrows while an IME owns the keys.
-            if (e.isComposing || this._isComposing) return;
+            if (e.defaultPrevented || e.isComposing || this._isComposing) return;
             const sel = window.getSelection();
             const span = this._getMentionSpan(sel);
 
             // Selectionchange is asynchronous in browsers. Keyboard
             // navigation and commit must not use a former token when the
             // caret has already moved elsewhere in the editor.
-            if (this._ui.el && span !== this._mentionSpan) {
+            if (this._ui.el && !this._isCurrentContentEditableToken(sel, span)) {
                 this._closeDropdown();
                 return;
             }
@@ -1890,6 +1903,11 @@
         }
 
         _handleNavigationKey(e, onSelect) {
+            if (e.key === 'Tab' && e.shiftKey) {
+                this._closeDropdown();
+                return;
+            }
+
             const max = this._searchSession.items.length - 1;
 
             if (max < 0) {
@@ -1928,9 +1946,14 @@
         }
 
         _commitMention(data) {
+            if (this._isComposing) return;
             if (this._isTextarea) {
                 this._commitTextareaMention(data);
             } else {
+                if (!this._isCurrentContentEditableToken()) {
+                    this._closeDropdown();
+                    return;
+                }
                 this._commitSpanMention(data);
             }
         }
@@ -2542,11 +2565,20 @@
         }
 
         _openDropdownForSpan(items, span) {
-            if (!this._inDOM(span) || this._mentionSpan !== span) {
-                this._closeDropdown();
+            if (this._mentionSpan !== span) return;
+            if (!this._isCurrentContentEditableToken()) {
+                if (!this._isComposing) this._closeDropdown();
                 return;
             }
             this._openDropdown(items);
+        }
+
+        _isCurrentContentEditableToken(sel = window.getSelection(), span = this._getMentionSpan(sel)) {
+            if (!sel?.isCollapsed || !this._inDOM(span) || span !== this._mentionSpan) return false;
+            const text = span.textContent;
+            const query = text.slice(this._opts.trigger.length);
+            return text.startsWith(this._opts.trigger) && !this._queryHasTerminator(query) &&
+                this._normalizeQuery(query) === this._searchSession.currentQuery;
         }
 
         _openDropdown(items) {
@@ -2574,8 +2606,13 @@
         }
 
         _closeDropdown(preserveSelection = true) {
-            this._nativeTriggerPending = false;
+            this._resetDropdown(preserveSelection);
+            // Abort observers can synchronously close or start a search.
             this._searchSession.cancel();
+        }
+
+        _resetDropdown(preserveSelection = true) {
+            this._nativeTriggerPending = false;
             this._setExpanded(false);
 
             this._unbindDropdownEvents();
@@ -2916,7 +2953,7 @@
                 this._el.value = '';
                 this._textareaMentions.clear();
             } else {
-                this._el.innerHTML = '';
+                this._el.replaceChildren();
             }
             this._closeDropdown();
             this._notifyProgrammaticChange('deleteContent');
@@ -2927,19 +2964,20 @@
          */
         destroy() {
             if (this._destroyed) return;
+            this._destroyed = true;
 
-            this._clearNativeBoundaryMarker();
-            this._closeDropdown();
-            this._dismissedTextareaStart = null;
             this._unbindElementEvents();
             this._unbindDocumentClick();
+            this._clearNativeBoundaryMarker();
+            this._resetDropdown();
+            this._dismissedTextareaStart = null;
             this._restoreAccessibility();
 
             if (activeInstances.get(this._el) === this) {
                 activeInstances.delete(this._el);
             }
 
-            this._destroyed = true;
+            this._searchSession.cancel();
         }
 
         static create(element, options) {
