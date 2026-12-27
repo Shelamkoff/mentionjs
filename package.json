@@ -4,7 +4,14 @@
   "description": "Lightweight @-mention autocomplete for textarea and contenteditable. No dependencies.",
   "main": "dist/mention.min.js",
   "types": "dist/mention.d.ts",
+  "typesVersions": {
+    "*": {
+      "mention.css": ["styles.d.ts"],
+      "dist/mention.min.css": ["styles.d.ts"]
+    }
+  },
   "files": [
+    "styles.d.ts",
     "mention.js",
     "mention.css",
     "mention.d.ts",

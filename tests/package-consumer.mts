@@ -1,3 +1,5 @@
+import '@shelamkoff/mentionjs/mention.css';
+import '@shelamkoff/mentionjs/dist/mention.min.css';
 import MentionJS from '@shelamkoff/mentionjs';
 
 const editor = document.createElement('textarea');
