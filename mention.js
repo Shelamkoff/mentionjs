@@ -43,6 +43,14 @@
             (event.shiftKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown'));
     }
 
+    function runCleanups(actions) {
+        const errors = [];
+        for (const action of actions) {
+            try { action(); } catch (error) { errors.push(error); }
+        }
+        if (errors.length) throw errors[0];
+    }
+
     function warnSafely(message, detail) {
         try {
             const result = console.warn(message, detail);
@@ -943,10 +951,21 @@
             this._h = {};
             this._a11yOriginal = {};
 
-            this._configureAccessibility();
-            this._bindElementEvents();
-            this._bindDocumentClick();
-            activeInstances.set(this._el, this);
+            // Options can run getters, and attribute writes can synchronously
+            // invoke custom element callbacks. Reserve the host before setup.
+            if (activeInstances.has(element)) {
+                throw new Error('MentionJS: this editing host already has an active instance');
+            }
+            activeInstances.set(element, this);
+            try {
+                this._configureAccessibility();
+                this._bindElementEvents();
+                this._bindDocumentClick();
+            } catch (error) {
+                try { this.destroy(); }
+                catch (cleanup) { warnSafely('MentionJS: setup cleanup failed', cleanup); }
+                throw error;
+            }
         }
 
         _assertAlive() {
@@ -1067,20 +1086,10 @@
         }
 
         _unbindElementEvents() {
-            this._el.removeEventListener('compositionend', this._h.compositionend);
-            if (this._isTextarea) {
-                this._el.removeEventListener('compositionstart', this._h.compositionstart);
-                this._el.removeEventListener('beforeinput', this._h.beforeinput);
-                this._el.removeEventListener('input', this._h.input);
-                this._el.removeEventListener('keydown', this._h.keydown);
-            } else {
-                this._el.removeEventListener('beforeinput', this._h.beforeinput);
-                this._el.removeEventListener('input', this._h.input);
-                this._el.removeEventListener('keydown', this._h.keydown);
-                this._el.removeEventListener('compositionstart', this._h.compositionstart);
-            }
-
-            this._el.removeEventListener('blur', this._h.blur);
+            const names = ['compositionend', 'compositionstart', 'beforeinput', 'input', 'keydown', 'blur'];
+            runCleanups(names.map(name => () => {
+                if (this._h[name]) this._el.removeEventListener(name, this._h[name]);
+            }));
         }
 
         _bindDocumentClick() {
@@ -2950,18 +2959,19 @@
             if (this._destroyed) return;
             this._destroyed = true;
 
-            this._unbindElementEvents();
-            this._unbindDocumentClick();
-            this._clearNativeBoundaryMarker();
-            this._resetDropdown();
             this._dismissedTextareaStart = null;
-            this._restoreAccessibility();
-
-            if (activeInstances.get(this._el) === this) {
-                activeInstances.delete(this._el);
-            }
-
-            this._searchSession.cancel();
+            runCleanups([
+                () => this._unbindElementEvents(),
+                () => this._unbindDocumentClick(),
+                () => this._clearNativeBoundaryMarker(),
+                () => this._resetDropdown(),
+                () => this._restoreAccessibility(),
+                () => {
+                    if (activeInstances.get(this._el) === this) activeInstances.delete(this._el);
+                },
+                // Abort callbacks may mount a replacement on the released host.
+                () => this._searchSession.cancel(),
+            ]);
         }
 
         static create(element, options) {

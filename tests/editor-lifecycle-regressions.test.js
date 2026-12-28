@@ -252,3 +252,64 @@ describe('contenteditable search cancellation callbacks', () => {
         }
     });
 });
+
+it('rolls back host attributes and listeners after a late registration failure', () => {
+    const host = makeHost('textarea');
+    host.setAttribute('aria-controls', 'original');
+    const add = host.addEventListener.bind(host);
+    const searchFunction = vi.fn(() => []);
+    host.addEventListener = (...args) => {
+        add(...args);
+        if (args[0] === 'blur') throw Error('registration failed');
+    };
+    expect(() => new MentionJS(host, { searchFunction })).toThrow('registration failed');
+    host.addEventListener = add;
+    expect(host.getAttribute('aria-controls')).toBe('original');
+    expect(host.hasAttribute('aria-autocomplete')).toBe(false);
+    instance = new MentionJS(host, { searchFunction });
+    typeTrigger(host);
+    expect(searchFunction).toHaveBeenCalledTimes(1);
+});
+
+it('reserves the editing host before synchronous accessibility callbacks can mount a second instance', () => {
+    const host = makeHost('textarea');
+    const set = host.setAttribute.bind(host);
+    let nested;
+    let failure;
+    host.setAttribute = (name, value) => {
+        set(name, value);
+        host.setAttribute = set;
+        try { nested = new MentionJS(host); } catch (error) { failure = error; }
+    };
+    try {
+        instance = new MentionJS(host);
+        expect(failure?.message).toMatch(/active instance/);
+    } finally {
+        nested?.destroy();
+    }
+});
+
+it('releases the editing host and aborts active work even if a listener removal fails', () => {
+    const host = makeHost('textarea');
+    let signal;
+    instance = new MentionJS(host, {
+        searchFunction(query, page, context) {
+            signal = context.signal;
+            return new Promise(() => {});
+        },
+    });
+    typeTrigger(host);
+    const remove = host.removeEventListener.bind(host);
+    host.removeEventListener = (...args) => {
+        remove(...args);
+        if (args[0] === 'compositionend') throw Error('failed removal');
+    };
+    expect(() => instance.destroy()).toThrow('failed removal');
+    host.removeEventListener = remove;
+    expect(signal.aborted).toBe(true);
+    expect(host.hasAttribute('aria-autocomplete')).toBe(false);
+    const searchFunction = vi.fn(() => []);
+    instance = new MentionJS(host, { searchFunction });
+    typeTrigger(host);
+    expect(searchFunction).toHaveBeenCalledTimes(1);
+});
