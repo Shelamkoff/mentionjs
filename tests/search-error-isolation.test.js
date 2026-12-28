@@ -165,6 +165,28 @@ describe('search-result and reporting isolation', () => {
         await vi.waitFor(() => expect(document.querySelector('[role="option"]')?.textContent).toContain('Bob'));
     });
 
+    it.each(['changed', 'detached', 'detached before failure'])('drops pagination when the textarea is silently %s', async mode => {
+        const rendered = [];
+        const { field, instance } = makeTextarea({
+            debounceDelay: 0,
+            searchFunction: async (query, page) => {
+                if (!page) return { items: [{ id: 1, name: 'Alice' }], nextPageUrl: 'next' };
+                if (mode === 'changed') field.value = '@b';
+                else field.remove();
+                if (mode === 'detached before failure') throw new Error('offline');
+                return [{ id: 2, name: 'Alfred' }];
+            },
+            renderItem(item) { rendered.push(item.name); },
+        });
+        field.focus();
+        typeQuery(field, 'a');
+        await vi.waitFor(() => expect(rendered).toEqual(['Alice']));
+        await instance._loadMoreResults();
+        expect(rendered).toEqual(['Alice']);
+        expect(document.querySelector('.mention-dropdown')).toBeNull();
+        expect(field.getAttribute('aria-expanded')).not.toBe('true');
+    });
+
     it('does not render a page superseded in the microtask before append', async () => {
         const rendered = [];
         const { field, instance } = makeTextarea({

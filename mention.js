@@ -2781,8 +2781,21 @@
                 );
                 const requestId = this._searchSession.requestId;
                 const newItems = await pending;
-                if (requestId !== this._searchSession.requestId ||
-                    newItems === null || newItems === SEARCH_FAILED) return;
+                if (requestId !== this._searchSession.requestId || newItems === null) return;
+                // Programmatic edits and removal need not dispatch input or selectionchange.
+                if (!this._el.isConnected) {
+                    this._closeDropdown(false);
+                    return;
+                }
+                const staleToken = this._isTextarea
+                    ? this._mentionStart !== null && !this._currentTextareaToken()
+                    : this._mentionSpan !== null && !this._isCurrentContentEditableToken();
+                if (staleToken) {
+                    // Unwrapping provisional text would cancel the IME selection.
+                    if (!this._isComposing) this._closeDropdown();
+                    return;
+                }
+                if (newItems === SEARCH_FAILED) return;
                 this._ui.appendItems(newItems, prevLen, this._selectedIndex);
             } catch (err) {
                 warnSafely('MentionJS: load more failed', err);

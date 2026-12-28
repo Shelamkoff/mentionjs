@@ -34,6 +34,33 @@ function typeTrigger(host) {
     }));
 }
 
+it('pagination cannot unwrap a provisional IME token before compositionend', async () => {
+    const host = makeHost();
+    const page = Promise.withResolvers();
+    const queries = [];
+    instance = new MentionJS(host, {
+        debounceDelay: 0,
+        searchFunction(query, next) {
+            if (next) return page.promise;
+            queries.push(query);
+            return { items: [{ id: 1, name: 'Alice' }], nextPageUrl: 'more' };
+        },
+    });
+    typeTrigger(host);
+    await vi.waitFor(() => expect(document.querySelector('[role="option"]')).not.toBeNull());
+    const span = host.querySelector('.mention.active');
+    const pending = instance._loadMoreResults();
+    host.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    span.textContent = '@東';
+    window.getSelection().collapse(span.firstChild, 2);
+    host.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true }));
+    page.resolve([{ id: 2, name: 'Bob' }]);
+    await pending;
+    expect(span.isConnected).toBe(true);
+    host.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+    await vi.waitFor(() => expect(queries).toEqual(['', '東']));
+});
+
 describe('contenteditable input listener lifecycle', () => {
     it.each(['clear', 'destroy'])('does not start search if an input listener calls %s()', (operation) => {
         const editor = makeHost();
