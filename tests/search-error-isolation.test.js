@@ -117,3 +117,29 @@ describe('search-result and reporting isolation', () => {
         expect(field.value).toBe('@b');
     });
 });
+
+it('commits the suggestion shown before a search provider reuses its item object', async () => {
+    const item = { id: 1, name: 'Alice', team: 'Support' };
+    const selected = vi.fn();
+    const { field, instance } = makeTextarea({
+        searchFunction: async () => [item],
+        onMentionSelect: selected,
+        renderItem(data) {
+            const row = document.createElement('div');
+            row.textContent = data.name + ' / ' + data.team;
+            return row;
+        },
+    });
+    field.focus();
+    typeQuery(field, '');
+    const option = await vi.waitFor(() => {
+        const row = document.querySelector('[role="option"]');
+        expect(row?.textContent).toBe('Alice / Support');
+        return row;
+    });
+    Object.assign(item, { id: 2, name: 'Bob' });
+    option.click();
+    expect(field.value).toBe('@Alice ');
+    expect(instance.getMentions()).toEqual([{ id: 1, name: 'Alice', start: 0, end: 6 }]);
+    expect(selected).toHaveBeenCalledWith({ id: 1, name: 'Alice' });
+});

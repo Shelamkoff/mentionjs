@@ -32,6 +32,9 @@
 
     let instanceCounter = 0;
     const activeInstances = new WeakMap();
+    // Custom renderers can use provider-specific fields and methods. Keep
+    // their original object separate from the validated selection data.
+    const rendererData = new WeakMap();
     const SEARCH_CANCELLED = Symbol('MentionJS search cancelled');
     const SEARCH_FAILED = Symbol('MentionJS search failed');
 
@@ -235,7 +238,7 @@
 
         _buildItem(data, index, selectedIndex) {
             if (this._options.renderItem) {
-                const custom = this._safeRender('renderItem', data, index, index === selectedIndex);
+                const custom = this._safeRender('renderItem', rendererData.get(data) ?? data, index, index === selectedIndex);
                 if (custom instanceof HTMLElement) {
                     if (!custom.classList.contains('mention-item')) custom.classList.add('mention-item');
                     if (index === selectedIndex) custom.classList.add('mention-active');
@@ -545,18 +548,25 @@
                 }
 
                 const sourceItems = isArrayResult ? raw : raw.items;
-                // Keep result indexes stable even if the caller reuses its array.
-                const items = Array.isArray(sourceItems) ? Array.from(sourceItems) : null;
                 const next = isArrayResult ? null : (raw.nextPageUrl ?? null);
-                const validItems = items?.every((item) => (
-                    item !== null &&
-                    typeof item === 'object' &&
-                    (typeof item.id === 'string' ||
-                     (typeof item.id === 'number' && Number.isFinite(item.id))) &&
-                    typeof item.name === 'string' &&
-                    (item.avatar === undefined || typeof item.avatar === 'string') &&
-                    (item.details === undefined || typeof item.details === 'string')
-                ));
+                const items = [];
+                const validItems = Array.isArray(sourceItems) && Array.from(sourceItems).every(item => {
+                    if (item === null || typeof item !== 'object') return false;
+                    const { id, name, avatar, details } = item;
+                    if ((typeof id !== 'string' && !Number.isFinite(id)) ||
+                        typeof name !== 'string' ||
+                        (avatar !== undefined && typeof avatar !== 'string') ||
+                        (details !== undefined && typeof details !== 'string')) return false;
+
+                    // A reactive search provider may reuse a record while its
+                    // row is visible. Commit the identity that was displayed.
+                    const suggestion = { id, name };
+                    if (avatar !== undefined) suggestion.avatar = avatar;
+                    if (details !== undefined) suggestion.details = details;
+                    if (this._options.renderItem) rendererData.set(suggestion, item);
+                    items.push(suggestion);
+                    return true;
+                });
 
                 if (!validItems || (next !== null && typeof next !== 'string')) {
                     return reportFailure('MentionJS: searchFunction returned an invalid result', raw);
