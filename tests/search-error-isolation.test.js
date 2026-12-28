@@ -233,3 +233,35 @@ it('commits the suggestion shown before a search provider reuses its item object
     expect(instance.getMentions()).toEqual([{ id: 1, name: 'Alice', start: 0, end: 6 }]);
     expect(selected).toHaveBeenCalledWith({ id: 1, name: 'Alice' });
 });
+
+it('reports a rejected selection callback without losing the committed mention', async () => {
+    const failure = new Error('selection could not be saved');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { field, instance } = makeTextarea({
+        searchFunction: async () => [{ id: 1, name: 'Alice' }],
+        onMentionSelect: async () => { throw failure; },
+    });
+    field.focus();
+    typeQuery(field, '');
+    await vi.waitFor(() => expect(document.querySelector('[role="option"]')).toBeTruthy());
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await Promise.resolve();
+    expect(field.value).toBe('@Alice ');
+    expect(instance.getMentions()).toEqual([{ id: 1, name: 'Alice', start: 0, end: 6 }]);
+    expect(warn).toHaveBeenCalledWith('MentionJS: onMentionSelect failed', failure);
+});
+
+it('contains asynchronous warning failures during a provider outage', async () => {
+    const original = console.warn;
+    let reports = 0;
+    console.warn = async () => { reports++; throw new Error('logging unavailable'); };
+    try {
+        const { field } = makeTextarea({ searchFunction: async () => { throw new Error('offline'); } });
+        field.focus();
+        typeQuery(field, '');
+        await vi.waitFor(() => expect(reports).toBe(1));
+        expect(document.querySelector('.mention-dropdown')).toBeNull();
+    } finally {
+        console.warn = original;
+    }
+});

@@ -150,3 +150,23 @@ it('does not consume textarea keys if the caret moved before selectionchange', a
     expect(instance.getMentions()).toEqual([]);
     expect(document.querySelector('.mention-dropdown.active')).toBeNull();
 });
+
+for (const mode of ['textarea', 'contenteditable']) {
+    it(`keeps selection keys and application shortcuts available in ${mode}`, async () => {
+        const { host, instance } = await setup(mode);
+        for (const options of [
+            { key: 'ArrowDown', shiftKey: true },
+            { key: 'ArrowUp', altKey: true },
+            { key: 'Enter', ctrlKey: true },
+            { key: 'Enter', metaKey: true },
+        ]) {
+            const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...options });
+            host.dispatchEvent(event);
+            expect(event.defaultPrevented).toBe(false);
+            expect(instance.getMentions()).toEqual([]);
+            expect(document.querySelector('.mention-item.mention-active')?.dataset.index).toBe('0');
+        }
+        expect(keydown(host, 'Enter').defaultPrevented).toBe(true);
+        expect(instance.getMentions().map(item => item.name)).toEqual(['Alice']);
+    });
+}

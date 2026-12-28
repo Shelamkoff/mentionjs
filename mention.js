@@ -38,9 +38,15 @@
     const SEARCH_CANCELLED = Symbol('MentionJS search cancelled');
     const SEARCH_FAILED = Symbol('MentionJS search failed');
 
+    function isHostShortcut(event) {
+        return event.altKey || event.ctrlKey || event.metaKey ||
+            (event.shiftKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown'));
+    }
+
     function warnSafely(message, detail) {
         try {
-            console.warn(message, detail);
+            const result = console.warn(message, detail);
+            if (result !== undefined) void Promise.resolve(result).catch(() => {});
         } catch (_) {
             // A failing logging hook must not break editing or async cleanup.
         }
@@ -1268,7 +1274,7 @@
 
         _onTextareaKeydown(e) {
             // Enter and navigation keys may belong to an active IME conversion.
-            if (e.defaultPrevented || e.isComposing || this._isComposing || e.keyCode === 229) return;
+            if (e.defaultPrevented || e.isComposing || this._isComposing || e.keyCode === 229 || isHostShortcut(e)) return;
             // The textarea caret can move before selectionchange is dispatched.
             if (this._ui.el && !this._currentTextareaToken()) {
                 this._closeDropdown();
@@ -1818,7 +1824,7 @@
 
         async _onContentEditableKeydown(e) {
             // Do not intercept Enter, Escape or arrows while an IME owns the keys.
-            if (e.defaultPrevented || e.isComposing || this._isComposing || e.keyCode === 229) return;
+            if (e.defaultPrevented || e.isComposing || this._isComposing || e.keyCode === 229 || isHostShortcut(e)) return;
             const sel = window.getSelection();
             const span = this._getMentionSpan(sel);
 
@@ -2058,7 +2064,10 @@
         _fireSelect(data) {
             try {
                 if (typeof this._opts.onMentionSelect === 'function') {
-                    this._opts.onMentionSelect({ id: data.id, name: data.name });
+                    const result = this._opts.onMentionSelect({ id: data.id, name: data.name });
+                    if (result !== undefined) {
+                        void Promise.resolve(result).catch(error => warnSafely('MentionJS: onMentionSelect failed', error));
+                    }
                 }
             } finally {
                 if (this._isTextarea) {
