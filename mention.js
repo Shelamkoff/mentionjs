@@ -2056,7 +2056,7 @@
         }
 
         _notifyProgrammaticChange(inputType, data = null) {
-            if (!this._opts.emitInputOnProgrammaticChange) return;
+            if (this._destroyed || !this._opts.emitInputOnProgrammaticChange) return;
 
             if (this._isTextarea) {
                 this._dispatchTextareaInput();
@@ -2892,6 +2892,8 @@
 
             if (this._ui.el || this._mentionStart !== null || this._mentionSpan) {
                 this._closeDropdown();
+                // Cancelling search can synchronously hand the host to another instance.
+                if (this._destroyed) return;
             }
             this._dismissedTextareaStart = null;
 

@@ -603,3 +603,47 @@ it.each([
     await vi.waitFor(() => expect(queries).toEqual(['alex']));
     await vi.waitFor(() => expect(host.getAttribute('aria-expanded')).toBe('true'));
 });
+
+it.each(['textarea', 'contenteditable'])('push stops when abort hands the %s to a replacement', mode => {
+    const host = makeHost(mode);
+    const input = vi.fn();
+    instance = new MentionJS(host, {
+        emitInputOnProgrammaticChange: true,
+        searchFunction(query, next, { signal }) {
+            signal.addEventListener('abort', () => {
+                instance.destroy();
+                instance = new MentionJS(host);
+                instance.clear();
+                instance.push({ id: 2, name: 'New' });
+            });
+            return new Promise(() => {});
+        },
+    });
+    typeTrigger(host);
+    host.addEventListener('input', input);
+    instance.push({ id: 1, name: 'Stale' });
+
+    expect((mode === 'textarea' ? host.value : host.textContent).trim()).toBe('@New');
+    expect(instance.getMentions().map(item => item.name)).toEqual(['New']);
+    expect(input).not.toHaveBeenCalled();
+});
+
+it.each(['textarea', 'contenteditable'])('clear emits no stale input when abort replaces the %s instance', mode => {
+    const host = makeHost(mode);
+    const input = vi.fn();
+    instance = new MentionJS(host, {
+        emitInputOnProgrammaticChange: true,
+        searchFunction(query, next, { signal }) {
+            signal.addEventListener('abort', () => {
+                instance.destroy();
+                instance = new MentionJS(host);
+                host.addEventListener('input', input);
+            });
+            return new Promise(() => {});
+        },
+    });
+    typeTrigger(host);
+    instance.clear();
+
+    expect(input).not.toHaveBeenCalled();
+});
