@@ -217,6 +217,7 @@
         render(items, selectedIndex) {
             const root = this._el;
             if (!root) return;
+            this._discardLayout();
             const layout = {};
             this._layout = layout;
             root.replaceChildren();
@@ -360,6 +361,20 @@
             if (loader) loader.remove();
         }
 
+        _discardLayout() {
+            const layout = this._layout;
+            this._layout = null;
+            if (!layout) return;
+            layout.update = null;
+            this._cancelFrame(layout.frame);
+        }
+
+        _cancelFrame(frame) {
+            if (frame == null || typeof cancelAnimationFrame !== 'function') return;
+            try { cancelAnimationFrame(frame); }
+            catch (error) { warnSafely('MentionJS: frame cancellation failed', error); }
+        }
+
         schedulePosition(update) {
             // A new query can hide and reuse the same dropdown before the next
             // frame. Keep layout work tied to the currently rendered results.
@@ -368,12 +383,16 @@
             const scheduled = !!layout.update;
             layout.update = update;
             if (scheduled) return;
-            requestAnimationFrame(() => {
+            const frame = requestAnimationFrame(() => {
                 if (this._layout !== layout) return;
+                layout.frame = null;
                 const latest = layout.update;
                 layout.update = null;
                 latest();
             });
+            // A custom scheduler may synchronously dispose the dropdown.
+            if (layout !== this._layout) this._cancelFrame(frame);
+            else if (layout.update) layout.frame = frame;
         }
 
         position({ top, left, cursorY, lineHeight = 20 }) {
@@ -420,12 +439,12 @@
         }
 
         hide() {
-            this._layout = null;
+            this._discardLayout();
             if (this._el) this._el.classList.remove('active');
         }
 
         destroy() {
-            this._layout = null;
+            this._discardLayout();
             if (this._el) {
                 this._el.remove();
                 this._el = null;

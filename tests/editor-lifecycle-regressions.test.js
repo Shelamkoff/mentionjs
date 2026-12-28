@@ -461,3 +461,77 @@ it('stops invoking custom row renderers when the first row starts a replacement 
     next.resolve([{ id: 3, name: 'Bob' }]);
     await vi.waitFor(() => expect(rendered).toEqual(['Alice', 'Bob']));
 });
+
+it.each(['textarea', 'contenteditable'])('cancels pending position frames on query replacement and destroy in %s', async mode => {
+    const host = makeHost(mode);
+    const frames = new Map();
+    let nextId = 0;
+    vi.stubGlobal('requestAnimationFrame', callback => {
+        const id = nextId++;
+        frames.set(id, callback);
+        return id;
+    });
+    vi.stubGlobal('cancelAnimationFrame', id => frames.delete(id));
+    try {
+        instance = new MentionJS(host, {
+            debounceDelay: 0,
+            searchFunction: query => [{ id: 1, name: query ? 'Bob' : 'Alice' }],
+        });
+        typeTrigger(host);
+        await vi.waitFor(() => expect(host.hasAttribute('aria-controls')).toBe(true));
+        expect(frames.size).toBe(1);
+        if (mode === 'textarea') {
+            host.value = '@b';
+            host.setSelectionRange(2, 2);
+        } else {
+            const text = host.querySelector('.mention').firstChild;
+            text.textContent = '@b';
+            window.getSelection().collapse(text, 2);
+        }
+        host.dispatchEvent(new Event('input', { bubbles: true }));
+        expect(frames.has(0)).toBe(false);
+        await vi.waitFor(() => expect(document.querySelector('[role="listbox"]').textContent).toContain('Bob'));
+        expect(frames.size).toBe(1);
+        instance.destroy();
+        expect(frames.size).toBe(0);
+    } finally {
+        vi.unstubAllGlobals();
+    }
+});
+
+it.each(['registration', 'cancellation'])('cleans up the dropdown during reentrant or failing frame %s', async phase => {
+    const host = makeHost('textarea');
+    const frames = new Map();
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const registered = Promise.withResolvers();
+    vi.stubGlobal('requestAnimationFrame', callback => {
+        frames.set(0, callback);
+        registered.resolve();
+        if (phase === 'registration') instance.destroy();
+        return 0;
+    });
+    vi.stubGlobal('cancelAnimationFrame', id => {
+        if (phase === 'cancellation') throw new Error('frame scheduler unavailable');
+        frames.delete(id);
+    });
+    try {
+        instance = new MentionJS(host, {
+            debounceDelay: 0,
+            searchFunction: () => [{ id: 1, name: 'Alice' }],
+        });
+        typeTrigger(host);
+        await registered.promise;
+        if (phase === 'registration') {
+            expect(document.querySelector('[role="listbox"]')).toBeNull();
+            expect(frames.size).toBe(0);
+        } else {
+            expect(frames.size).toBe(1);
+            instance.destroy();
+            for (const callback of frames.values()) callback(0);
+            expect(document.querySelector('[role="listbox"]')).toBeNull();
+        }
+    } finally {
+        warning.mockRestore();
+        vi.unstubAllGlobals();
+    }
+});
