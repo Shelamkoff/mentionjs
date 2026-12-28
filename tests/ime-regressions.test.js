@@ -73,6 +73,18 @@ function keydown(host, key, isComposing = false) {
 
 for (const mode of ['textarea', 'contenteditable']) {
     describe(`IME safety in ${mode}`, () => {
+        it('leaves legacy IME keydown events to the input method before compositionstart', async () => {
+            const { host, instance } = await setup(mode);
+            for (const key of ['ArrowDown', 'Enter', 'Escape']) {
+                const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+                Object.defineProperty(event, 'keyCode', { value: 229 });
+                host.dispatchEvent(event);
+                expect(event.defaultPrevented).toBe(false);
+                expect(instance.getMentions()).toEqual([]);
+                expect(document.querySelector('.mention-item.mention-active')?.dataset.index).toBe('0');
+            }
+        });
+
         it('does not commit or navigate with composing keyboard events', async () => {
             const { host, instance } = await setup(mode);
             for (const key of ['ArrowDown', 'Tab', 'Escape', 'Enter']) {
@@ -129,3 +141,12 @@ for (const mode of ['textarea', 'contenteditable']) {
         });
     });
 }
+
+it('does not consume textarea keys if the caret moved before selectionchange', async () => {
+    const { host, instance } = await setup('textarea');
+    host.setSelectionRange(0, 0);
+    const event = keydown(host, 'Enter');
+    expect(event.defaultPrevented).toBe(false);
+    expect(instance.getMentions()).toEqual([]);
+    expect(document.querySelector('.mention-dropdown.active')).toBeNull();
+});

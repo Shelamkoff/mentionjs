@@ -1276,7 +1276,12 @@
 
         _onTextareaKeydown(e) {
             // Enter and navigation keys may belong to an active IME conversion.
-            if (e.defaultPrevented || e.isComposing || this._isComposing) return;
+            if (e.defaultPrevented || e.isComposing || this._isComposing || e.keyCode === 229) return;
+            // The textarea caret can move before selectionchange is dispatched.
+            if (this._ui.el && !this._currentTextareaToken()) {
+                this._closeDropdown();
+                return;
+            }
             if (e.key === 'Escape' && (this._ui.el || this._mentionStart !== null)) {
                 e.preventDefault();
                 this._dismissedTextareaStart = this._mentionStart;
@@ -1857,7 +1862,7 @@
 
         async _onContentEditableKeydown(e) {
             // Do not intercept Enter, Escape or arrows while an IME owns the keys.
-            if (e.defaultPrevented || e.isComposing || this._isComposing) return;
+            if (e.defaultPrevented || e.isComposing || this._isComposing || e.keyCode === 229) return;
             const sel = window.getSelection();
             const span = this._getMentionSpan(sel);
 
