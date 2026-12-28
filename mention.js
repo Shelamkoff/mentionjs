@@ -204,6 +204,7 @@
                 'div',
                 ['mention-dropdown', this._options.dropdownClass].filter(Boolean).join(' ')
             );
+            this._layout = {};
             this._el.dataset.mentionType = type;
             this._el.id = this._id;
             this._el.setAttribute('role', 'listbox');
@@ -215,29 +216,30 @@
         render(items, selectedIndex) {
             const root = this._el;
             if (!root) return;
+            const layout = {};
+            this._layout = layout;
             root.replaceChildren();
+            if (layout !== this._layout) return;
 
             if (items.length === 0) {
                 const emptyRow = this._buildNoResults();
-                if (this._el === root) root.appendChild(emptyRow);
+                if (layout === this._layout) root.appendChild(emptyRow);
                 return;
             }
 
-            items.forEach((item, index) => {
-                if (this._el !== root) return;
-                const row = this._buildItem(item, index, selectedIndex);
-                if (this._el === root) root.appendChild(row);
-            });
+            this.appendItems(items, 0, selectedIndex);
         }
 
         appendItems(newItems, startIndex, selectedIndex) {
             const root = this._el;
-            if (!root) return;
-            newItems.forEach((item, i) => {
-                if (this._el !== root) return;
+            const layout = this._layout;
+            if (!root || !layout) return;
+            for (const [i, item] of newItems.entries()) {
+                if (layout !== this._layout) return;
                 const row = this._buildItem(item, startIndex + i, selectedIndex);
-                if (this._el === root) root.appendChild(row);
-            });
+                if (layout !== this._layout) return;
+                root.appendChild(row);
+            }
         }
 
         _safeRender(name, ...args) {
@@ -356,15 +358,24 @@
             if (loader) loader.remove();
         }
 
-        position({ top, left, cursorY, lineHeight = 20 }) {
-            const element = this._el;
-            if (!element) return;
+        schedulePosition(update) {
+            // A new query can hide and reuse the same dropdown before the next
+            // frame. Keep layout work tied to the currently rendered results.
+            const layout = this._layout;
+            if (!layout) return;
+            const scheduled = !!layout.update;
+            layout.update = update;
+            if (scheduled) return;
             requestAnimationFrame(() => {
-                // The dropdown may have been destroyed and remounted while
-                // waiting for the frame. Never position a different element.
-                if (this._el !== element) return;
-                this._positionRaw({ top, left, cursorY, lineHeight });
+                if (this._layout !== layout) return;
+                const latest = layout.update;
+                layout.update = null;
+                latest();
             });
+        }
+
+        position({ top, left, cursorY, lineHeight = 20 }) {
+            this.schedulePosition(() => this._positionRaw({ top, left, cursorY, lineHeight }));
         }
 
         // Synchronous variant — use inside requestAnimationFrame to avoid double-rAF delay.
@@ -374,12 +385,14 @@
         }
 
         _positionRaw({ top, left, cursorY, lineHeight }) {
-            if (!this._el) return;
+            const layout = this._layout;
+            const element = this._el;
+            if (!layout || !element) return;
 
-            this._el.style.top = top + 'px';
-            this._el.style.left = left + 'px';
+            element.style.top = top + 'px';
+            element.style.left = left + 'px';
 
-            const rect = this._el.getBoundingClientRect();
+            const rect = element.getBoundingClientRect();
             const vw = window.innerWidth;
             const vh = window.innerHeight;
             let newLeft = left;
@@ -395,19 +408,22 @@
             newLeft += horizontalOffset;
 
             if (rect.bottom > vh - 10 && cursorY > vh / 2) {
-                newTop = top - this._el.offsetHeight - lineHeight;
+                newTop = top - element.offsetHeight - lineHeight;
             }
 
-            this._el.style.top = newTop + 'px';
-            this._el.style.left = newLeft + 'px';
-            this._el.classList.add('active');
+            if (layout !== this._layout) return;
+            element.style.top = newTop + 'px';
+            element.style.left = newLeft + 'px';
+            element.classList.add('active');
         }
 
         hide() {
+            this._layout = null;
             if (this._el) this._el.classList.remove('active');
         }
 
         destroy() {
+            this._layout = null;
             if (this._el) {
                 this._el.remove();
                 this._el = null;
@@ -2568,10 +2584,12 @@
             }
 
             const dropdown = this._ui.el;
+            const requestId = this._searchSession.requestId;
             this._ui.hide();
             this._selectedIndex = 0;
             this._ui.render(items, 0);
-            if (this._destroyed || this._ui.el !== dropdown) return;
+            // Custom renderers can synchronously trigger another input.
+            if (this._destroyed || this._ui.el !== dropdown || requestId !== this._searchSession.requestId) return;
             this._setExpanded(true);
             this._syncActiveDescendant();
             this._repositionDropdown();
@@ -2626,7 +2644,7 @@
         _positionNearCursorInTextarea() {
             const dropdown = this._ui.el;
             const tokenStart = this._mentionStart;
-            requestAnimationFrame(() => {
+            this._ui.schedulePosition(() => {
                 if (!dropdown || this._ui.el !== dropdown || this._mentionStart !== tokenStart) return;
 
                 const el = this._el;

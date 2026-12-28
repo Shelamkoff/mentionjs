@@ -313,3 +313,124 @@ it('releases the editing host and aborts active work even if a listener removal 
     typeTrigger(host);
     expect(searchFunction).toHaveBeenCalledTimes(1);
 });
+
+describe('dropdown positioning while replacing results', () => {
+    it.each(['textarea', 'contenteditable'])('keeps stale suggestions hidden across frames and resize in %s', async mode => {
+        const host = makeHost(mode);
+        const frames = [];
+        const flushFrames = () => frames.splice(0).forEach(callback => callback(0));
+        vi.stubGlobal('requestAnimationFrame', callback => frames.push(callback));
+        try {
+            const next = Promise.withResolvers();
+            instance = new MentionJS(host, {
+                debounceDelay: 0,
+                searchFunction: query => query ? next.promise : [{ id: 1, name: 'Alice' }],
+            });
+            typeTrigger(host);
+            await vi.waitFor(() => expect(host.hasAttribute('aria-controls')).toBe(true));
+            const dropdown = document.querySelector('[role="listbox"]');
+            if (mode === 'textarea') {
+                host.value = '@b';
+                host.setSelectionRange(2, 2);
+            } else {
+                const text = host.querySelector('.mention').firstChild;
+                text.textContent = '@b';
+                window.getSelection().collapse(text, 2);
+            }
+            host.dispatchEvent(new Event('input', { bubbles: true }));
+            expect(host.hasAttribute('aria-controls')).toBe(false);
+            flushFrames();
+            expect(dropdown.classList.contains('active')).toBe(false);
+            window.dispatchEvent(new Event('resize'));
+            document.dispatchEvent(new Event('scroll'));
+            flushFrames();
+            expect(dropdown.classList.contains('active')).toBe(false);
+
+            next.resolve([{ id: 2, name: 'Bob' }]);
+            await vi.waitFor(() => expect(dropdown.textContent).toContain('Bob'));
+            flushFrames();
+            expect(dropdown.classList.contains('active')).toBe(true);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+});
+
+describe('queries replaced during synchronous dropdown callbacks', () => {
+    it.each(['render', 'field measurement', 'list measurement'])('does not republish a stale list after %s', async phase => {
+        const host = makeHost('textarea');
+        host.setAttribute('role', 'combobox');
+        const next = Promise.withResolvers();
+        const frames = [];
+        vi.stubGlobal('requestAnimationFrame', callback => frames.push(callback));
+        const replaceQuery = () => {
+            host.value = '@b';
+            host.setSelectionRange(2, 2);
+            host.dispatchEvent(new Event('input', { bubbles: true }));
+        };
+        try {
+            instance = new MentionJS(host, {
+                debounceDelay: 0,
+                searchFunction: query => query ? next.promise : [{ id: 1, name: 'Alice' }],
+                renderItem(item) {
+                    if (phase === 'render' && item.name === 'Alice') replaceQuery();
+                    return null;
+                },
+            });
+            typeTrigger(host);
+            if (phase === 'render') {
+                await vi.waitFor(() => expect(host.value).toBe('@b'));
+                expect(document.querySelector('[role="option"]')).toBeNull();
+            } else {
+                await vi.waitFor(() => expect(document.querySelector('[role="listbox"]')?.textContent).toContain('Alice'));
+            }
+            const list = document.querySelector('[role="listbox"]');
+            if (phase !== 'render') {
+                const target = phase === 'field measurement' ? host : list;
+                const bounds = target.getBoundingClientRect();
+                vi.spyOn(target, 'getBoundingClientRect').mockImplementationOnce(() => {
+                    replaceQuery();
+                    return bounds;
+                });
+            }
+            frames.splice(0).forEach(callback => callback(0));
+            expect(host.value).toBe('@b');
+            expect(host.getAttribute('aria-expanded')).toBe('false');
+            expect(host.hasAttribute('aria-controls')).toBe(false);
+            expect(list.classList.contains('active')).toBe(false);
+
+            next.resolve([{ id: 2, name: 'Bob' }]);
+            await vi.waitFor(() => expect(list.textContent).toContain('Bob'));
+            frames.splice(0).forEach(callback => callback(0));
+            expect(host.getAttribute('aria-expanded')).toBe('true');
+            expect(list.classList.contains('active')).toBe(true);
+        } finally {
+            vi.restoreAllMocks();
+            vi.unstubAllGlobals();
+        }
+    });
+});
+
+it('stops invoking custom row renderers when the first row starts a replacement query', async () => {
+    const host = makeHost('textarea');
+    const rendered = [];
+    const next = Promise.withResolvers();
+    instance = new MentionJS(host, {
+        debounceDelay: 0,
+        searchFunction: query => query ? next.promise : [{ id: 1, name: 'Alice' }, { id: 2, name: 'Anna' }],
+        renderItem(item) {
+            rendered.push(item.name);
+            if (item.name === 'Alice') {
+                host.value = '@b';
+                host.setSelectionRange(2, 2);
+                host.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+            return null;
+        },
+    });
+    typeTrigger(host);
+    await vi.waitFor(() => expect(host.value).toBe('@b'));
+    expect(rendered).toEqual(['Alice']);
+    next.resolve([{ id: 3, name: 'Bob' }]);
+    await vi.waitFor(() => expect(rendered).toEqual(['Alice', 'Bob']));
+});
