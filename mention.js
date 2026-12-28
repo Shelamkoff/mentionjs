@@ -37,6 +37,7 @@
     const rendererData = new WeakMap();
     const SEARCH_CANCELLED = Symbol('MentionJS search cancelled');
     const SEARCH_FAILED = Symbol('MentionJS search failed');
+    const MAX_TIMEOUT_MS = 2_147_483_647;
 
     function isHostShortcut(event) {
         return event.altKey || event.ctrlKey || event.metaKey ||
@@ -334,8 +335,9 @@
             if (!root || root.querySelector('.mention-loading')) return;
 
             if (this._options.renderLoading) {
+                const layout = this._layout;
                 const custom = this._safeRender('renderLoading');
-                if (this._el !== root) return;
+                if (this._el !== root || this._layout !== layout) return;
                 if (custom instanceof HTMLElement) {
                     if (!custom.classList.contains('mention-loading')) custom.classList.add('mention-loading');
                     if (!custom.hasAttribute('role')) custom.setAttribute('role', 'status');
@@ -547,11 +549,30 @@
                 if (!nextPageUrl && query.trim() !== '') {
                     raw = await new Promise((resolve, reject) => {
                         this._debounceReject = reject;
-                        this._debounceTimer = setTimeout(() => {
-                            this._debounceReject = null;
-                            this._debounceTimer = null;
-                            execute().then(resolve).catch(reject);
-                        }, this._options.debounceDelay);
+                        // Native timers wrap longer delays to near-zero. Only
+                        // rearm the current query, accounting for late wakeups.
+                        const delay = this._options.debounceDelay;
+                        const deadline = delay > MAX_TIMEOUT_MS ? performance.now() + delay : null;
+                        const schedule = (remaining) => {
+                            try {
+                                const timer = setTimeout(() => {
+                                    if (this._debounceReject !== reject) return;
+                                    this._debounceTimer = null;
+                                    if (remaining > MAX_TIMEOUT_MS) {
+                                        const next = deadline - performance.now();
+                                        if (next > 0) return schedule(next);
+                                    }
+                                    this._debounceReject = null;
+                                    execute().then(resolve, reject);
+                                }, Math.min(remaining, MAX_TIMEOUT_MS));
+                                if (this._debounceReject === reject) this._debounceTimer = timer;
+                                else clearTimeout(timer);
+                            } catch (error) {
+                                if (this._debounceReject === reject) this._debounceReject = null;
+                                reject(error);
+                            }
+                        };
+                        schedule(delay);
                     });
                 } else {
                     raw = await execute();
@@ -633,7 +654,7 @@
                 this._debounceReject(SEARCH_CANCELLED);
                 this._debounceReject = null;
             }
-            if (this._debounceTimer) {
+            if (this._debounceTimer !== null) {
                 clearTimeout(this._debounceTimer);
                 this._debounceTimer = null;
             }
@@ -2768,8 +2789,10 @@
             if (loadingGeneration === null) return;
 
             const dropdown = this._ui.el;
+            // renderLoading may start a new query that reuses the same node.
+            const owner = this._searchSession.requestId;
             this._ui.showLoading();
-            if (this._destroyed || this._ui.el !== dropdown) {
+            if (this._destroyed || this._ui.el !== dropdown || owner !== this._searchSession.requestId) {
                 this._searchSession.finishLoadingMore(loadingGeneration);
                 return;
             }

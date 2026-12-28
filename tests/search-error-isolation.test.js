@@ -287,3 +287,52 @@ it('contains asynchronous warning failures during a provider outage', async () =
         console.warn = original;
     }
 });
+
+it('does not replace a query started by renderLoading with an obsolete page fetch', async () => {
+    const calls = [];
+    const { field } = makeTextarea({
+        debounceDelay: 0,
+        searchFunction: async (query, page) => {
+            calls.push([query, page]);
+            return query === ''
+                ? { items: [{ id: 1, name: 'Alice' }], nextPageUrl: '/next' }
+                : [{ id: 2, name: 'Bob' }];
+        },
+        renderLoading() {
+            typeQuery(field, 'bo');
+            return document.createElement('span');
+        },
+    });
+    field.focus();
+    typeQuery(field, '');
+    await vi.waitFor(() => expect(document.querySelector('.mention-name')?.textContent).toBe('Alice'));
+    document.querySelector('.mention-dropdown').dispatchEvent(new Event('scroll'));
+    await vi.waitFor(() => expect(document.querySelector('.mention-name')?.textContent).toBe('Bob'));
+    expect(calls).toEqual([['', null], ['bo', null]]);
+    expect(field.hasAttribute('aria-expanded')).toBe(false);
+    expect(field.getAttribute('aria-controls')).toBe(document.querySelector('.mention-dropdown').id);
+    expect(document.getElementById(field.getAttribute('aria-activedescendant'))?.textContent).toContain('Bob');
+});
+
+it('waits the full debounce interval across the browser timer limit and cancels the last chunk', async () => {
+    vi.useFakeTimers();
+    try {
+        const limit = 2_147_483_647;
+        const searchFunction = vi.fn(async () => []);
+        const { field, instance } = makeTextarea({ debounceDelay: limit + 50, searchFunction });
+        field.focus();
+        typeQuery(field, 'old');
+        await vi.advanceTimersByTimeAsync(limit);
+        expect(searchFunction).not.toHaveBeenCalled();
+        typeQuery(field, 'new');
+        await vi.advanceTimersByTimeAsync(limit + 49);
+        expect(searchFunction).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(searchFunction).toHaveBeenCalledExactlyOnceWith('new', null);
+        typeQuery(field, 'last');
+        await vi.advanceTimersByTimeAsync(limit);
+        instance.destroy();
+        await vi.advanceTimersByTimeAsync(50);
+        expect(searchFunction).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
+});
