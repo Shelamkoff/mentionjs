@@ -99,6 +99,96 @@ describe('search-result and reporting isolation', () => {
         expect(instance.getMentions()).toEqual([{ id: 1, name: 'Alice', start: 0, end: 6 }]);
     });
 
+    it('does not inspect a rejected search reason unsafely', async () => {
+        const reason = { get name() { throw new Error('inaccessible error name'); } };
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const { field, instance } = makeTextarea({ searchFunction: async () => { throw reason; } });
+        field.focus();
+        field.value = '@';
+        field.setSelectionRange(1, 1);
+        await expect(instance._onTextareaInput()).resolves.toBeUndefined();
+        expect(warn).toHaveBeenCalledWith('MentionJS: search failed', reason);
+        expect(document.querySelector('.mention-dropdown')).toBeNull();
+    });
+
+    it('releases the previous dropdown when the current provider aborts independently', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const { field, instance } = makeTextarea({
+            debounceDelay: 0,
+            searchFunction: async query => {
+                if (query === 'b') throw new DOMException('Provider cancelled', 'AbortError');
+                return [{ id: 1, name: 'Alice' }];
+            },
+        });
+        field.focus();
+        typeQuery(field, '');
+        await vi.waitFor(() => expect(document.querySelector('[role="option"]')).toBeTruthy());
+        field.value = '@b';
+        field.setSelectionRange(2, 2);
+        await instance._onTextareaInput();
+        expect(document.querySelector('.mention-dropdown')).toBeNull();
+        const escape = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
+        expect(field.dispatchEvent(escape)).toBe(true);
+        expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('ignores a settled search when another input arrives before the UI continuation', async () => {
+        const { field } = makeTextarea({
+            debounceDelay: 0,
+            searchFunction: async query => query === '' ? {
+                get items() {
+                    queueMicrotask(() => typeQuery(field, 'b'));
+                    return [{ id: 1, name: 'Alice' }];
+                },
+            } : [{ id: 2, name: 'Bob' }],
+        });
+        field.focus();
+        typeQuery(field, '');
+        await vi.waitFor(() => expect(document.querySelector('[role="option"]')?.textContent).toContain('Bob'));
+        document.querySelector('[role="option"]').click();
+        expect(field.value).toBe('@Bob ');
+    });
+
+    it('does not close a newer query after reporting a failed search', async () => {
+        const { field } = makeTextarea({
+            debounceDelay: 0,
+            searchFunction: async query => {
+                if (!query) throw new Error('offline');
+                return [{ id: 2, name: 'Bob' }];
+            },
+        });
+        vi.spyOn(console, 'warn').mockImplementationOnce(() => {
+            queueMicrotask(() => typeQuery(field, 'b'));
+        });
+        field.focus();
+        typeQuery(field, '');
+        await vi.waitFor(() => expect(document.querySelector('[role="option"]')?.textContent).toContain('Bob'));
+    });
+
+    it('does not render a page superseded in the microtask before append', async () => {
+        const rendered = [];
+        const { field, instance } = makeTextarea({
+            debounceDelay: 0,
+            searchFunction: async (query, page) => {
+                if (query === 'b') return [{ id: 2, name: 'Bob' }];
+                if (!page) return { items: [{ id: 1, name: 'Alice' }], nextPageUrl: 'next' };
+                return {
+                    get items() {
+                        queueMicrotask(() => typeQuery(field, 'b'));
+                        return [{ id: 3, name: 'Old page' }];
+                    },
+                };
+            },
+            renderItem(item) { rendered.push(item.name); },
+        });
+        field.focus();
+        typeQuery(field, '');
+        await vi.waitFor(() => expect(rendered).toEqual(['Alice']));
+        await instance._loadMoreResults();
+        await vi.waitFor(() => expect(document.querySelector('[role="option"]')?.textContent).toContain('Bob'));
+        expect(rendered).toEqual(['Alice', 'Bob']);
+    });
+
     it('keeps a newer query started while reading an earlier result', async () => {
         const lookup = vi.fn(async (query) => query === '' ? {
             get items() {

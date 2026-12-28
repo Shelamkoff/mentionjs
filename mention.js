@@ -421,6 +421,10 @@
             return this._items;
         }
 
+        get requestId() {
+            return this._requestId;
+        }
+
         get currentQuery() {
             return this._currentQuery;
         }
@@ -523,13 +527,12 @@
                     raw = await execute();
                 }
             } catch (err) {
-                if (
-                    err === SEARCH_CANCELLED ||
-                    requestId !== this._requestId ||
-                    err?.name === 'AbortError'
-                ) {
-                    return null;
-                }
+                if (err === SEARCH_CANCELLED || requestId !== this._requestId) return null;
+                // An independent provider abort still owns its dropdown. Finish it
+                // silently, unless reading the rejection reason started a new request.
+                let aborted = false;
+                try { aborted = err?.name === 'AbortError'; } catch (_) { /* unreadable reason */ }
+                if (aborted) return requestId === this._requestId ? SEARCH_FAILED : null;
                 return reportFailure('MentionJS: search failed', err);
             }
 
@@ -1195,18 +1198,7 @@
                 ) {
                     this._mentionStart = token.start;
                     this._mentionEnd = token.end;
-                    this._search(token.query).then((items) => {
-                        if (items === null) return;
-                        if (items === SEARCH_FAILED) {
-                            this._closeDropdown();
-                            return;
-                        }
-                        if (!this._currentTextareaToken(token.query)) {
-                            this._closeDropdown();
-                            return;
-                        }
-                        if (this._isHostFocused()) this._openDropdown(items);
-                    });
+                    void this._searchForToken(token.query, { requireFocus: true });
                 }
                 return;
             }
@@ -1268,17 +1260,7 @@
             if (token) {
                 this._mentionStart = token.start;
                 this._mentionEnd = token.end;
-                const items = await this._search(token.query);
-                if (items === null) return;
-                if (items === SEARCH_FAILED) {
-                    this._closeDropdown();
-                    return;
-                }
-                if (!this._currentTextareaToken(token.query)) {
-                    this._closeDropdown();
-                    return;
-                }
-                this._openDropdown(items);
+                await this._searchForToken(token.query);
             } else {
                 this._closeDropdown();
             }
@@ -1384,13 +1366,7 @@
                     this._closeDropdown();
                     return;
                 }
-                const items = await this._search('');
-                if (items === null) return;
-                if (items === SEARCH_FAILED) {
-                    this._closeDropdown();
-                    return;
-                }
-                this._openDropdownForSpan(items, newSpan);
+                await this._searchForToken('', { span: newSpan });
             } else {
                 this._closeDropdown();
             }
@@ -1524,13 +1500,7 @@
                 if (pendingNativeTrigger) {
                     const adopted = this._adoptNativeTriggerAtCaret(sel);
                     if (adopted) {
-                        const items = await this._search('');
-                        if (items === null) return;
-                        if (items === SEARCH_FAILED) {
-                            this._closeDropdown();
-                            return;
-                        }
-                        this._openDropdownForSpan(items, adopted);
+                        await this._searchForToken('', { span: adopted });
                         return;
                     }
                 }
@@ -1577,13 +1547,7 @@
             span.classList.add('active');
             this._mentionSpan = span;
 
-            const items = await this._search(query);
-            if (items === null) return;
-            if (items === SEARCH_FAILED) {
-                this._closeDropdown();
-                return;
-            }
-            this._openDropdownForSpan(items, span);
+            await this._searchForToken(query, { span });
         }
 
         async _handleInputInsideSpan(e, span, sel) {
@@ -1766,13 +1730,7 @@
                 if (!isActive) span.classList.add('active');
                 this._mentionSpan = span;
 
-                const items = await this._search(newText.substring(this._opts.trigger.length));
-                if (items === null) return;
-                if (items === SEARCH_FAILED) {
-                    this._closeDropdown();
-                    return;
-                }
-                this._openDropdownForSpan(items, span);
+                await this._searchForToken(newText.substring(this._opts.trigger.length), { span });
                 return;
             }
 
@@ -1840,13 +1798,7 @@
                 if (!isActive) span.classList.add('active');
                 this._mentionSpan = span;
 
-                const items = await this._search(newText.substring(this._opts.trigger.length));
-                if (items === null) return;
-                if (items === SEARCH_FAILED) {
-                    this._closeDropdown();
-                    return;
-                }
-                this._openDropdownForSpan(items, span);
+                await this._searchForToken(newText.substring(this._opts.trigger.length), { span });
                 return;
             }
 
@@ -1860,13 +1812,7 @@
 
                 // Browser mutation is not prevented here. The following native input
                 // event reconciles the real DOM and supersedes this predicted query.
-                const items = await this._search(newText.substring(this._opts.trigger.length));
-                if (items === null) return;
-                if (items === SEARCH_FAILED) {
-                    this._closeDropdown();
-                    return;
-                }
-                this._openDropdownForSpan(items, span);
+                await this._searchForToken(newText.substring(this._opts.trigger.length), { span });
             }
         }
 
@@ -2467,14 +2413,7 @@
                 else setCaretAt(priorMention, priorMention.childNodes.length);
                 this._mentionSpan = priorMention;
                 const query = priorMention.textContent.substring(this._opts.trigger.length);
-                this._search(query).then((items) => {
-                    if (items === null) return;
-                    if (items === SEARCH_FAILED) {
-                        this._closeDropdown();
-                        return;
-                    }
-                    this._openDropdownForSpan(items, priorMention);
-                });
+                void this._searchForToken(query, { span: priorMention });
                 return false;
             }
 
@@ -2742,6 +2681,24 @@
             });
         }
 
+        async _searchForToken(query, { span, requireFocus = false } = {}) {
+            const pending = this._search(query);
+            const requestId = this._searchSession.requestId;
+            const items = await pending;
+            // Another input can run between settling the search and resuming
+            // this handler, even when both queries have identical text.
+            if (requestId !== this._searchSession.requestId || items === null) return;
+            if (items === SEARCH_FAILED) {
+                this._closeDropdown();
+            } else if (!this._isTextarea) {
+                this._openDropdownForSpan(items, span);
+            } else if (!this._currentTextareaToken(query)) {
+                this._closeDropdown();
+            } else if (!requireFocus || this._isHostFocused()) {
+                this._openDropdown(items);
+            }
+        }
+
         async _search(query, nextPageUrl = null) {
             query = this._normalizeQuery(query);
             if (!nextPageUrl) {
@@ -2782,11 +2739,14 @@
             }
             try {
                 const prevLen = this._searchSession.items.length;
-                const newItems = await this._search(
+                const pending = this._search(
                     this._searchSession.currentQuery,
                     this._searchSession.nextPageUrl
                 );
-                if (newItems === null || newItems === SEARCH_FAILED) return;
+                const requestId = this._searchSession.requestId;
+                const newItems = await pending;
+                if (requestId !== this._searchSession.requestId ||
+                    newItems === null || newItems === SEARCH_FAILED) return;
                 this._ui.appendItems(newItems, prevLen, this._selectedIndex);
             } catch (err) {
                 warnSafely('MentionJS: load more failed', err);
