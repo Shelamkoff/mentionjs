@@ -995,8 +995,7 @@
             this._mentionEnd = null;
             this._mentionSpan = null;
             this._mentionCounter = 0;
-            this._suppressNextInput = false;
-            this._suppressSyntheticContentEditableInput = false;
+            this._syntheticInput = null;
             this._nativeTriggerPending = false;
             this._nativeBoundaryMarker = null;
             this._dismissedTextareaStart = null;
@@ -1301,10 +1300,7 @@
         }
 
         async _onTextareaInput(e) {
-            if (this._suppressNextInput) {
-                this._suppressNextInput = false;
-                return;
-            }
+            if (e === this._syntheticInput) return;
 
             this._textareaMentions.reconcile(this._el.value);
             if (this._isComposing || e?.isComposing) {
@@ -1430,8 +1426,7 @@
                 e.preventDefault();
                 const newSpan = this._insertMentionSpan(sel);
                 this._mentionSpan = newSpan;
-                this._dispatchContentEditableInput('insertText', this._opts.trigger);
-                // Input listeners may clear, destroy, or replace the active token.
+                if (!this._dispatchContentEditableInput('insertText', this._opts.trigger)) return;
                 if (this._mentionSpan !== newSpan) return;
                 if (!newSpan.isConnected || !this._el.contains(newSpan)) {
                     this._closeDropdown();
@@ -1552,7 +1547,7 @@
         }
 
         async _onContentEditableInput(e) {
-            if (this._suppressSyntheticContentEditableInput) return;
+            if (e === this._syntheticInput) return;
             // Provisional IME text may contain separators absent from the
             // finalized value. Replacing the token now cancels the IME range.
             if (this._isComposing || e.isComposing) {
@@ -1796,7 +1791,7 @@
                     span.textContent = newText;
                 }
                 setCaretAt(span.firstChild, newOffset);
-                this._dispatchContentEditableInput(e.inputType);
+                if (!this._dispatchContentEditableInput(e.inputType)) return;
 
                 if (!isActive) span.classList.add('active');
                 this._mentionSpan = span;
@@ -1864,7 +1859,7 @@
                     span.textContent = newText;
                 }
                 setCaretAt(span.firstChild, newOffset);
-                this._dispatchContentEditableInput(e.inputType);
+                if (!this._dispatchContentEditableInput(e.inputType)) return;
 
                 if (!isActive) span.classList.add('active');
                 this._mentionSpan = span;
@@ -2022,15 +2017,7 @@
             this._el.focus();
             this._closeDropdown();
 
-            this._suppressNextInput = true;
-            try {
-                this._el.dispatchEvent(new Event('input', { bubbles: true }));
-            } finally {
-                // Earlier listeners can stop propagation before our input handler
-                // sees this synthetic event; never suppress a later native edit.
-                this._suppressNextInput = false;
-            }
-            this._textareaMentions.reconcile(this._el.value);
+            this._dispatchTextareaInput();
             this._fireSelect(data);
         }
 
@@ -2072,37 +2059,44 @@
             if (!this._opts.emitInputOnProgrammaticChange) return;
 
             if (this._isTextarea) {
-                this._suppressNextInput = true;
-                try {
-                    this._el.dispatchEvent(new Event('input', { bubbles: true }));
-                } finally {
-                    this._suppressNextInput = false;
-                    this._textareaMentions.reconcile(this._el.value);
-                }
+                this._dispatchTextareaInput();
             } else {
                 this._dispatchContentEditableInput(inputType, data);
             }
         }
 
-        _dispatchContentEditableInput(inputType = '', data = null) {
-            this._suppressSyntheticContentEditableInput = true;
-
+        _dispatchSyntheticInput(event) {
+            // An earlier listener may dispatch another edit before this event
+            // reaches us, or stop propagation of the original event entirely.
+            const previous = this._syntheticInput;
+            this._syntheticInput = event;
             try {
-                let event;
-                try {
-                    event = new InputEvent('input', {
-                        bubbles: true,
-                        inputType,
-                        data,
-                    });
-                } catch (_) {
-                    event = new Event('input', { bubbles: true });
-                }
                 this._el.dispatchEvent(event);
-                this._reconcileCommittedContentEditableMentions();
             } finally {
-                this._suppressSyntheticContentEditableInput = false;
+                this._syntheticInput = previous;
             }
+        }
+
+        _dispatchTextareaInput() {
+            try {
+                this._dispatchSyntheticInput(new Event('input', { bubbles: true }));
+            } finally {
+                this._textareaMentions.reconcile(this._el.value);
+            }
+        }
+
+        _dispatchContentEditableInput(inputType = '', data = null) {
+            let event;
+            try {
+                event = new InputEvent('input', { bubbles: true, inputType, data });
+            } catch (_) {
+                event = new Event('input', { bubbles: true });
+            }
+            // A listener can edit this very span and start a newer search.
+            const requestId = this._searchSession.requestId;
+            this._dispatchSyntheticInput(event);
+            this._reconcileCommittedContentEditableMentions();
+            return !this._destroyed && this._searchSession.requestId === requestId;
         }
 
         _reconcileCommittedContentEditableMentions() {

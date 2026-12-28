@@ -535,3 +535,71 @@ it.each(['registration', 'cancellation'])('cleans up the dropdown during reentra
         vi.unstubAllGlobals();
     }
 });
+
+it('searches a nested textarea edit even if the earlier listener consumes the clear event', async () => {
+    const host = makeHost('textarea');
+    host.value = 'old';
+    host.addEventListener('input', (event) => {
+        event.stopImmediatePropagation();
+        typeTrigger(host);
+    }, { once: true });
+    const searchFunction = vi.fn().mockResolvedValue([{ id: 1, name: 'Alice' }]);
+    instance = new MentionJS(host, { debounceDelay: 0, emitInputOnProgrammaticChange: true, searchFunction });
+    instance.clear();
+
+    await vi.waitFor(() => expect(searchFunction).toHaveBeenCalledWith('', null));
+    expect(host.value).toBe('@');
+});
+
+it('keeps the query typed synchronously by a contenteditable input listener', async () => {
+    const host = makeHost();
+    const queries = [];
+    instance = new MentionJS(host, {
+        debounceDelay: 0,
+        searchFunction: async query => {
+            queries.push(query);
+            return [{ id: 1, name: 'Alice' }];
+        },
+    });
+    host.addEventListener('input', () => {
+        const span = host.querySelector('.mention.active');
+        span.textContent = '@al';
+        window.getSelection().collapse(span.firstChild, 3);
+        host.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'al' }));
+    }, { once: true });
+    typeTrigger(host);
+
+    await vi.waitFor(() => expect(queries).toEqual(['al']));
+    await vi.waitFor(() => expect(host.getAttribute('aria-expanded')).toBe('true'));
+});
+
+it.each([
+    ['deleteContentBackward', 3],
+    ['deleteContentForward', 2],
+])('keeps the newer query entered while handling %s', async (inputType, offset) => {
+    const host = makeHost();
+    const queries = [];
+    instance = new MentionJS(host, {
+        debounceDelay: 0,
+        searchFunction: async query => {
+            queries.push(query);
+            return [{ id: 1, name: 'Alex' }];
+        },
+    });
+    typeTrigger(host);
+    const span = host.querySelector('.mention.active');
+    span.textContent = '@al';
+    window.getSelection().collapse(span.firstChild, offset);
+    host.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    await vi.waitFor(() => expect(host.getAttribute('aria-expanded')).toBe('true'));
+    queries.length = 0;
+    host.addEventListener('input', () => {
+        span.textContent = '@alex';
+        window.getSelection().collapse(span.firstChild, 5);
+        host.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'lex' }));
+    }, { once: true });
+    host.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType }));
+
+    await vi.waitFor(() => expect(queries).toEqual(['alex']));
+    await vi.waitFor(() => expect(host.getAttribute('aria-expanded')).toBe('true'));
+});
