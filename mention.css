@@ -10,11 +10,11 @@
     border: 2px solid #1976d2;
     border-radius: 8px;
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
-    max-height: 240px;
+    max-height: min(240px, var(--mention-dropdown-available-height, 240px));
     overflow-y: auto;
     overflow-x: hidden;
     z-index: 9999;
-    min-width: 220px;
+    min-width: min(220px, calc(100vw - 20px));
     max-width: calc(100vw - 20px);
     box-sizing: border-box;
     font-family: inherit;

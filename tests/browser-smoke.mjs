@@ -1969,6 +1969,101 @@ try {
         assert(cleared, 'clear() failed under Trusted Types');
     }
 
+    // A real iframe provides small layout viewports even when the browser's
+    // top-level window has a minimum width. Use the same source/dist assets.
+    await request(base + '/url', 'POST', { url: fixtureUrl });
+    for (const kind of ['textarea', 'editor']) {
+        for (const [width, height, y, count, above] of [
+            [220, 280, 90, 9, false],
+            [360, 200, 40, 9, false],
+            [360, 200, 120, 9, true],
+            [800, 600, 520, 3, true],
+            [800, 600, 80, 3, false],
+        ]) {
+            const frame = await execute(`
+                const [kind, width, height, y] = arguments;
+                const frame = document.createElement('iframe');
+                frame.style.cssText = 'display:block;border:0;width:' + width + 'px;height:' + height + 'px';
+                const host = kind === 'textarea' ? '<textarea id="host"></textarea>'
+                    : '<div id="host" contenteditable="true"></div>';
+                frame.srcdoc = '<html><head><link rel="stylesheet" href="' +
+                    document.querySelector('link').href + '"></head><body style="margin:0">' +
+                    '<style>#host{position:absolute;box-sizing:border-box;left:15px;top:' + y +
+                    'px;width:180px;height:40px;font:16px/20px sans-serif;padding:0;border:1px solid black}</style>' +
+                    host + '<script src="' + document.querySelector('script[src]').src + '"><\/script></body></html>';
+                document.body.append(frame);
+                return frame;
+            `, [kind, width, height, y]);
+            await request(base + '/frame', 'POST', { id: frame });
+            try {
+                await waitFor(() => execute('return typeof window.MentionJS'),
+                    value => value === 'function', 'Position fixture did not load');
+                await execute(`
+                    const host = document.getElementById('host');
+                    host.focus();
+                    window.__instance = new MentionJS(host, {
+                        debounceDelay: 0,
+                        searchFunction: async () => Array.from({length: arguments[0]}, (_, i) =>
+                            ({id: i + 1, name: 'Alice ' + (i + 1)})),
+                    });
+                `, [count]);
+                await sendKeys('@a');
+                const readGeometry = () => execute(`
+                    const list = document.querySelector('.mention-dropdown.active');
+                    if (!list || getComputedStyle(list).opacity !== '1') return null;
+                    const rect = list.getBoundingClientRect();
+                    const host = document.getElementById('host').getBoundingClientRect();
+                    return { width: innerWidth, height: innerHeight, left: rect.left, right: rect.right,
+                        top: rect.top, bottom: rect.bottom, listHeight: rect.height,
+                        clientHeight: list.clientHeight, scrollHeight: list.scrollHeight,
+                        hostTop: host.top, hostBottom: host.bottom,
+                        count: list.querySelectorAll('[role=option]').length };
+                `);
+                const before = await waitFor(readGeometry, Boolean, 'Dropdown did not become visible');
+                const label = kind + ' ' + width + 'x' + height + ' at ' + y;
+                assert(before.width === width && before.height === height, 'Unexpected viewport: ' + JSON.stringify(before));
+                assert(before.left >= 9 && before.right <= width - 9 &&
+                    before.top >= 9 && before.bottom <= height - 9,
+                    'Dropdown escaped its viewport (' + label + '): ' + JSON.stringify(before));
+                assert((above ? before.bottom <= before.hostTop + 3 : before.top >= before.hostTop + 15),
+                    'Incorrect dropdown side (' + label + '): ' + JSON.stringify(before));
+                assert(before.count === count, 'Dropdown lost options: ' + JSON.stringify(before));
+                if (count === 9) {
+                    assert(before.scrollHeight > before.clientHeight,
+                        'Constrained dropdown is not scrollable: ' + JSON.stringify(before));
+                } else {
+                    assert(before.scrollHeight === before.clientHeight,
+                        'Unconstrained dropdown gained a scrollbar: ' + JSON.stringify(before));
+                }
+                if (width === 220) {
+                    // Grow the small viewport without closing the list; its default 240px limit returns.
+                    await execute("window.frameElement.style.height = '600px';");
+                    const grown = await waitFor(readGeometry, state => state?.height === 600 &&
+                        state.listHeight >= 239 && state.listHeight <= 241,
+                        'Dropdown retained an obsolete viewport height limit');
+                    assert(grown.bottom <= 590, 'Resized dropdown escaped viewport: ' + JSON.stringify(grown));
+                    for (let i = 1; i < count; i++) await sendKeys('\uE015'); // ArrowDown
+                    const selected = await waitFor(() => execute(`
+                        const list = document.querySelector('.mention-dropdown.active');
+                        const item = list.querySelector('[aria-selected=true]');
+                        const row = item?.getBoundingClientRect(), box = list.getBoundingClientRect();
+                        return { index: item?.dataset.index, scrollTop: list.scrollTop,
+                            visible: !!row && row.top >= box.top - 1 && row.bottom <= box.bottom + 1 };
+                    `), state => state.index === '8' && state.scrollTop > 0 && state.visible,
+                    'Keyboard could not reach the last option in a constrained dropdown');
+                    assert(selected.visible, 'Selected option is clipped');
+                    await sendKeys('\uE007'); // Enter
+                    const mentions = await execute('return window.__instance.getMentions()');
+                    assert(mentions.length === 1 && String(mentions[0].id) === '9',
+                        'Constrained dropdown committed the wrong option: ' + JSON.stringify(mentions));
+                }
+            } finally {
+                await request(base + '/frame', 'POST', { id: null });
+                await execute('arguments[0].remove();', [frame]);
+            }
+        }
+    }
+
     await execute('window.__browserSmokePassed = true; return true;');
     console.log(`MentionJS ${BROWSER} ${BUNDLE} smoke tests passed`);
 } catch (error) {

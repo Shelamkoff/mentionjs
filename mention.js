@@ -404,31 +404,35 @@
             const element = this._el;
             if (!layout || !element) return;
 
-            element.style.top = top + 'px';
-            element.style.left = left + 'px';
-
-            const rect = element.getBoundingClientRect();
+            const margin = 10;
             const vw = window.innerWidth;
             const vh = window.innerHeight;
-            let newLeft = left;
-            let newTop = top;
-            let horizontalOffset = 0;
+            const below = Math.max(0, vh - margin - cursorY);
+            const above = Math.max(0, cursorY - lineHeight - margin);
 
-            if (rect.right > vw - 10) {
-                horizontalOffset -= rect.right - (vw - 10);
-            }
-            if (rect.left + horizontalOffset < 10) {
-                horizontalOffset += 10 - (rect.left + horizontalOffset);
-            }
-            newLeft += horizontalOffset;
-
-            if (rect.bottom > vh - 10 && cursorY > vh / 2) {
-                newTop = top - element.offsetHeight - lineHeight;
-            }
-
+            element.style.top = top + 'px';
+            element.style.left = left + 'px';
+            // Measure at the larger available height. The default stylesheet
+            // also caps the list at 240px and keeps long result sets scrollable.
+            element.style.setProperty('--mention-dropdown-available-height', Math.max(above, below) + 'px');
+            const rect = element.getBoundingClientRect();
             if (layout !== this._layout) return;
-            element.style.top = newTop + 'px';
-            element.style.left = newLeft + 'px';
+
+            let horizontalOffset = 0;
+            if (rect.right > vw - margin) {
+                horizontalOffset -= rect.right - (vw - margin);
+            }
+            if (rect.left + horizontalOffset < margin) {
+                horizontalOffset += margin - (rect.left + horizontalOffset);
+            }
+
+            const placeAbove = rect.height > below && above > below;
+            const availableHeight = placeAbove ? above : below;
+            element.style.setProperty('--mention-dropdown-available-height', availableHeight + 'px');
+            // When the upper side is chosen it already had the larger limit
+            // during measurement; its measured height is the final height.
+            element.style.top = (placeAbove ? top - rect.height - lineHeight : top) + 'px';
+            element.style.left = (left + horizontalOffset) + 'px';
             element.classList.add('active');
         }
 
