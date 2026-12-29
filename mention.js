@@ -768,11 +768,24 @@
             };
         }
 
-        reconcile(text) {
+        reconcile(element) {
+            const text = element.value;
             const previousText = this._value ?? '';
+            const delta = text.length - previousText.length;
             // A host listener can cancel beforeinput after our listener returns.
             // Its selection then describes an intention, not a committed edit.
-            const edit = this._edit?.event.defaultPrevented ? null : this._edit;
+            let edit = this._edit?.event.defaultPrevented ? null : this._edit;
+
+            // A later host listener can also redirect a contiguous deletion.
+            // Identical tokens make the old prefix/suffix look valid even
+            // when the browser's collapsed caret contradicts that range.
+            // A caret can itself be moved by host code, so discard this
+            // evidence rather than assigning identity to a new inferred range.
+            if (edit?.value === previousText && delta < 0 && edit.end - edit.start === -delta &&
+                ['deleteContentBackward', 'deleteContentForward', 'deleteByCut'].includes(edit.event.inputType)) {
+                const caret = element.selectionStart;
+                if (Number.isInteger(caret) && caret === element.selectionEnd && caret !== edit.start) edit = null;
+            }
 
             // An actual input may replace a selected mention with identical
             // visible text. The beforeinput range still proves the original
@@ -780,7 +793,6 @@
             const replacedSelection =
                 edit?.value === previousText && edit.start < edit.end;
             if (previousText !== text || replacedSelection) {
-                const delta = text.length - previousText.length;
                 const suffix = previousText.substring(edit?.end ?? previousText.length);
                 const trustedEdit = edit &&
                     edit.value === previousText &&
@@ -842,10 +854,10 @@
             this.acknowledge(text);
         }
 
-        sync(value) {
+        sync(element) {
             // Reading metadata before the browser's native input event must not
             // consume the pending beforeinput range while the value is unchanged.
-            if (value !== this._value) this.reconcile(value);
+            if (element.value !== this._value) this.reconcile(element);
         }
 
         replaceRange(start, end, replacementLength, mention) {
@@ -1333,7 +1345,7 @@
         async _onTextareaInput(e) {
             if (e === this._syntheticInput) return;
 
-            this._textareaMentions.reconcile(this._el.value);
+            this._textareaMentions.reconcile(this._el);
             if (this._isComposing || e?.isComposing) {
                 this._compositionChanged = true;
                 return;
@@ -2202,7 +2214,7 @@
             try {
                 this._dispatchSyntheticInput(new Event('input', { bubbles: true }));
             } finally {
-                this._textareaMentions.reconcile(this._el.value);
+                this._textareaMentions.reconcile(this._el);
             }
         }
 
@@ -2258,7 +2270,7 @@
                 }
             } finally {
                 if (this._isTextarea) {
-                    this._textareaMentions.reconcile(this._el.value);
+                    this._textareaMentions.reconcile(this._el);
                 } else {
                     this._reconcileCommittedContentEditableMentions();
                 }
@@ -3099,7 +3111,7 @@
 
             if (this._isTextarea) {
                 // Programmatic value changes do not emit input events.
-                this._textareaMentions.sync(this._el.value);
+                this._textareaMentions.sync(this._el);
                 return this._textareaMentions.getMentions();
             }
             return Array.from(
@@ -3143,7 +3155,7 @@
             this._dismissedTextareaStart = null;
 
             if (this._isTextarea) {
-                this._textareaMentions.sync(this._el.value);
+                this._textareaMentions.sync(this._el);
                 const text = this._el.value;
                 const mentionText = this._opts.trigger + name;
                 const hasCaret = this._isHostFocused();

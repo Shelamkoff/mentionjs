@@ -1268,3 +1268,92 @@ describe('positioned document root containing block', () => {
         }
     });
 });
+
+describe('textarea deletion range redirected by a host listener', () => {
+    it.each([
+        ['deleteContentForward', 0, 7],
+        ['deleteContentBackward', 7, 0],
+    ].flatMap(([inputType, start, target]) => [false, true].map(earlyRead => [inputType, start, target, earlyRead])))(
+        'does not attach a deleted ID after %s moves from %i to %i (early read=%s)',
+        (inputType, start, target, earlyRead) => {
+            const host = makeHost('textarea');
+            const inspected = [];
+            if (earlyRead) host.addEventListener('input', () => inspected.push(instance.getMentions()));
+            instance = new MentionJS(host);
+            instance.push({ id: 'first', name: 'Alice' });
+            instance.push({ id: 'second', name: 'Alice' });
+            host.setSelectionRange(start, start + 7);
+            host.addEventListener('beforeinput', () => host.setSelectionRange(target, target + 7), { once: true });
+            host.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType }));
+            // Native Chromium applies the redirected deletion, with the
+            // collapsed caret at the actual deletion start.
+            host.value = '@Alice ';
+            host.setSelectionRange(target, target);
+            host.dispatchEvent(new InputEvent('input', { bubbles: true, inputType }));
+            expect(instance.getMentions()).toEqual([]);
+            if (earlyRead) expect(inspected).toEqual([[]]);
+        }
+    );
+
+    it('does not use a caret moved by an earlier input listener to invent an ID', () => {
+        const host = makeHost('textarea');
+        const inspected = [];
+        host.addEventListener('input', () => {
+            host.setSelectionRange(7, 7);
+            inspected.push(instance.getMentions());
+        });
+        instance = new MentionJS(host);
+        instance.push({ id: 'first', name: 'Alice' });
+        instance.push({ id: 'second', name: 'Alice' });
+        host.setSelectionRange(0, 7);
+        host.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'deleteContentForward' }));
+        // The actual deletion removed the first token. The host moves the
+        // resulting caret to the other plausible range before our listener.
+        host.value = '@Alice ';
+        host.setSelectionRange(0, 0);
+        host.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentForward' }));
+        expect(instance.getMentions()).toEqual([]);
+        expect(inspected).toEqual([[]]);
+    });
+
+    it.each([
+        ['deleteContentForward', 0, 'second'],
+        ['deleteContentBackward', 7, 'first'],
+        ['deleteByCut', 0, 'second'],
+    ])('retains the exact surviving ID for an unchanged %s range', (inputType, start, id) => {
+        const host = makeHost('textarea');
+        instance = new MentionJS(host);
+        instance.push({ id: 'first', name: 'Alice' });
+        instance.push({ id: 'second', name: 'Alice' });
+        host.setSelectionRange(start, start + 7);
+        host.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType }));
+        host.value = '@Alice ';
+        host.setSelectionRange(start, start);
+        host.dispatchEvent(new InputEvent('input', { bubbles: true, inputType }));
+        expect(instance.getMentions()).toEqual([{ id, name: 'Alice', start: 0, end: 6 }]);
+    });
+
+    it.each([
+        ['deleteContentForward', 0, 9, '@Alice | ', { id: 'first', name: 'Alice', start: 0, end: 6 }],
+        ['deleteContentBackward', 9, 0, '| @Carol ', { id: 'second', name: 'Carol', start: 2, end: 8 }],
+    ])('preserves unambiguous survivors despite conflicting %s and an early read', (inputType, start, target, value, survivor) => {
+        const host = makeHost('textarea');
+        const inspected = [];
+        host.addEventListener('input', () => inspected.push(instance.getMentions()));
+        instance = new MentionJS(host);
+        instance.push({ id: 'first', name: 'Alice' });
+        // The literal separator proves whole-token alignment independently
+        // of the two mention triggers.
+        host.value += '| ';
+        host.setSelectionRange(host.value.length, host.value.length);
+        instance.push({ id: 'second', name: 'Carol' });
+        host.setSelectionRange(start, start + 7);
+        host.addEventListener('beforeinput', () => host.setSelectionRange(target, target + 7), { once: true });
+        host.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType }));
+        host.value = value;
+        host.setSelectionRange(target, target);
+        host.dispatchEvent(new InputEvent('input', { bubbles: true, inputType }));
+        expect(instance.getMentions()).toEqual([survivor]);
+        expect(inspected).toEqual([[survivor]]);
+    });
+});

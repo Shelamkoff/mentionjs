@@ -475,6 +475,85 @@ try {
     await sleep(100);
     await assertTextareaMentionConsistency('redo');
 
+    // A later host beforeinput listener can redirect a native deletion.
+    // Equal-looking mentions must never inherit the deleted token's ID.
+    // A different literal separator proves unambiguous survivors separately.
+    for (const [key, inputType, capturedFirst] of [
+        ['\uE017', 'deleteContentForward', true],
+        ['\uE003', 'deleteContentBackward', false],
+    ]) for (const redirected of [false, true]) for (const earlyRead of [false, true]) {
+        for (const identical of [false, true]) {
+            const start = capturedFirst ? 0 : identical ? 7 : 9;
+            const target = capturedFirst ? (identical ? 7 : 9) : 0;
+            await execute(`
+                const [start, target, redirected, earlyRead, identical] = arguments;
+                window.__instance?.destroy();
+                const host = document.createElement('textarea');
+                document.body.append(host);
+                host.focus();
+                const events = [], inspected = [];
+                host.addEventListener('input', event => {
+                    events.push({ event:'input', type:event.inputType, trusted:event.isTrusted,
+                        start:host.selectionStart, end:host.selectionEnd, value:host.value });
+                    if (earlyRead) inspected.push(window.__instance.getMentions());
+                }, {once:true});
+                window.__instance = new MentionJS(host);
+                window.__instance.push({id:'first',name:'Alice'});
+                if (!identical) {
+                    host.value += '| ';
+                    host.setSelectionRange(host.value.length, host.value.length);
+                }
+                window.__instance.push({id:'second',name:identical?'Alice':'Carol'});
+                host.setSelectionRange(start, start + 7);
+                host.addEventListener('beforeinput', event => {
+                    events.push({ event:'beforeinput',type:event.inputType,trusted:event.isTrusted,
+                        start:host.selectionStart,end:host.selectionEnd });
+                    if (redirected) {
+                        host.setSelectionRange(target, target + 7);
+                        events.push({event:'redirect',start:host.selectionStart,end:host.selectionEnd});
+                    }
+                }, {once:true});
+                window.__textareaRedirectFixture = {host,events,inspected};
+            `, [start, target, redirected, earlyRead, identical]);
+            await sendKeys(key);
+            const state = await execute(`
+                const {host,events,inspected} = window.__textareaRedirectFixture;
+                const result = {value:host.value,mentions:window.__instance.getMentions(),events,inspected};
+                window.__instance.destroy();
+                host.remove();
+                delete window.__textareaRedirectFixture;
+                return result;
+            `);
+            const before = state.events[0], after = state.events.at(-1);
+            const label = JSON.stringify({inputType, redirected, earlyRead, identical, state});
+            assert(before.event === 'beforeinput' && before.trusted && before.type === inputType &&
+                before.start === start && before.end === start + 7 &&
+                after.event === 'input' && after.trusted && after.type === inputType && after.start === after.end,
+                'Unexpected native textarea deletion observation: ' + label);
+            if (redirected) {
+                const redirect = state.events[1];
+                assert(redirect.event === 'redirect' && redirect.start === target && redirect.end === target + 7 &&
+                    [start, target].includes(after.start), 'Host did not redirect the selected range: ' + label);
+            } else assert(after.start === start, 'Native deletion left its selected range: ' + label);
+
+            // The input caret is not used to invent a replacement identity.
+            // A conflicting range is ambiguous for equal tokens; the literal
+            // separator makes the other test's surviving token unambiguous.
+            const keep = after.start === 0 ? 'second' : 'first';
+            const name = keep === 'second' && !identical ? 'Carol' : 'Alice';
+            const survivorStart = keep === 'second' && !identical ? 2 : 0;
+            const expected = identical && after.start !== start
+                ? [] : [{id:keep,name,start:survivorStart,end:survivorStart + 6}];
+            const expectedValue = identical ? '@Alice ' : keep === 'second' ? '| @Carol ' : '@Alice | ';
+            assert(state.value === expectedValue && JSON.stringify(state.mentions) === JSON.stringify(expected),
+                'Native deletion misattributed a committed ID: ' + label);
+            assert(!earlyRead || JSON.stringify(state.inspected) === JSON.stringify([expected]),
+                'Early host read exposed an incorrect ID: ' + label);
+        }
+    }
+    console.log('PASS: trusted textarea redirected deletion identity (16 cases, including early reads)');
+
+
     await execute(`
         window.__instance.destroy();
         const editor = document.getElementById('editor');
