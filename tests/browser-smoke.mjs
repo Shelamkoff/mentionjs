@@ -2275,6 +2275,107 @@ try {
         }
     }
 
+    // Loading and appending another page changes the height of an existing
+    // dropdown. It must remain anchored or flip to the side that now fits.
+    await request(base + '/url', 'POST', { url: fixtureUrl });
+    for (const kind of ['textarea', 'editor']) {
+        for (const { y, initialAbove, grownAbove, fail } of [
+            { y: 330, initialAbove: true, grownAbove: true, fail: false },
+            { y: 30, initialAbove: false, grownAbove: false, fail: false },
+            { y: 220, initialAbove: false, grownAbove: true, fail: false },
+            { y: 330, initialAbove: true, grownAbove: true, fail: true },
+        ]) {
+            const frame = await execute(`
+                const [kind, y] = arguments;
+                const frame = document.createElement('iframe');
+                frame.style.cssText = 'display:block;border:0;width:500px;height:400px';
+                const host = kind === 'textarea' ? '<textarea id="host"></textarea>'
+                    : '<div id="host" contenteditable="true"></div>';
+                frame.srcdoc = '<html><head><link rel="stylesheet" href="' +
+                    document.querySelector('link').href + '"></head><body style="margin:0">' +
+                    '<style>#host{position:absolute;box-sizing:border-box;left:40px;top:' + y +
+                    'px;width:300px;height:40px;font:16px/24px Arial;padding:4px;border:1px solid black;resize:none}</style>' +
+                    host + '<script src="' + document.querySelector('script[src]').src + '"><\/script></body></html>';
+                document.body.append(frame);
+                return frame;
+            `, [kind, y]);
+            await request(base + '/frame', 'POST', { id: frame });
+            try {
+                await waitFor(() => execute('return typeof window.MentionJS'),
+                    value => value === 'function', 'Pagination position fixture did not load');
+                await execute(`
+                    const host = document.getElementById('host');
+                    host.focus();
+                    window.__calls = [];
+                    const fail = arguments[0];
+                    window.__instance = new MentionJS(host, {
+                        debounceDelay: 0,
+                        searchFunction(query, next) {
+                            window.__calls.push([query, next]);
+                            if (next) return new Promise((resolve, reject) => {
+                                window.__finishPage = () => fail ? reject(new Error('Page unavailable'))
+                                    : resolve({items: Array.from({length: 6}, (_, i) =>
+                                        ({id: i + 3, name: 'Person ' + (i + 3)})), nextPageUrl: null});
+                            });
+                            return Promise.resolve({items: [{id: 1, name: 'First'}, {id: 2, name: 'Second'}], nextPageUrl: '/next'});
+                        },
+                        ...(fail ? {renderLoading() {
+                            const row = document.createElement('div');
+                            row.style.height = '80px';
+                            row.textContent = 'Loading';
+                            return row;
+                        }} : {}),
+                    });
+                `, [fail]);
+                await sendKeys('@');
+                const readGeometry = () => execute(`
+                    const list = document.querySelector('.mention-dropdown.active');
+                    if (!list || getComputedStyle(list).opacity !== '1') return null;
+                    const rect = list.getBoundingClientRect();
+                    const host = document.getElementById('host');
+                    const hostRect = host.getBoundingClientRect();
+                    const selected = document.getElementById(host.getAttribute('aria-activedescendant'));
+                    const row = selected?.getBoundingClientRect();
+                    return {top: rect.top, bottom: rect.bottom, height: rect.height,
+                        hostTop: hostRect.top, viewport: innerHeight, count: list.querySelectorAll('[data-index]').length,
+                        loading: !!list.querySelector('.mention-loading'), selected: selected?.dataset.index,
+                        selectedVisible: !!row && row.top >= rect.top - 1 && row.bottom <= rect.bottom + 1,
+                        focused: document.activeElement === host, calls: window.__calls};
+                `);
+                const fits = (state, above) => state && state.top >= 9 && state.bottom <= state.viewport - 9 &&
+                    (above ? state.bottom <= state.hostTop + 10 : state.top >= state.hostTop + 15);
+                const before = await waitFor(readGeometry, state => fits(state, initialAbove) &&
+                    state.count === 2 && state.selected === '0', 'Initial pagination dropdown not anchored');
+                await sendKeys('\uE015'); // ArrowDown requests the next page.
+                const loading = await waitFor(readGeometry, state => fits(state, grownAbove) &&
+                    state.loading && state.selected === '1', 'Growing loading row escaped its anchor');
+                assert(loading.calls.length === 2 && loading.focused && loading.selectedVisible,
+                    'Loading reposition interfered with selection: ' + JSON.stringify(loading));
+                await execute('window.__finishPage()');
+                const after = await waitFor(readGeometry, state => fits(state, fail ? initialAbove : grownAbove) &&
+                    !state.loading && state.count === (fail ? 2 : 8) &&
+                    state.selected === '1', 'Settled page escaped its anchor');
+                assert(after.calls.length === 2 && after.focused && after.selectedVisible,
+                    'Page reposition interfered with selection: ' + JSON.stringify(after));
+                if (fail) {
+                    assert(Math.abs(after.top - before.top) < 2 && Math.abs(after.bottom - before.bottom) < 2,
+                        'Failed page did not restore original geometry: ' + JSON.stringify({before, after}));
+                } else {
+                    for (let i = 0; i < 6; i++) await sendKeys('\uE015');
+                    await waitFor(readGeometry, state => state?.selected === '7' && state.selectedVisible,
+                        'Appended options could not be reached by keyboard');
+                }
+                await sendKeys('\uE007'); // Enter
+                const mentions = await execute('return window.__instance.getMentions()');
+                assert(mentions.length === 1 && String(mentions[0].id) === (fail ? '2' : '8'),
+                    'Pagination reposition committed the wrong option: ' + JSON.stringify(mentions));
+            } finally {
+                await request(base + '/frame', 'POST', { id: null });
+                await execute('arguments[0].remove();', [frame]);
+            }
+        }
+    }
+
     // The full token participates in wrapping and bidi layout. Compare the
     // dropdown with a native full-text Range, and first verify that the actual
     // textarea's native pointer hit at that glyph identifies its trigger.

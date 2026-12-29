@@ -972,3 +972,129 @@ it('does not place the outer caret on a separator from a nested editor', () => {
         expect(outer.querySelector('.mention').nextSibling.textContent).toBe('\u00A0');
     } finally { island.destroy(); }
 });
+
+describe('viewport positioning during pagination', () => {
+    it.each([['scroll', 'resolve'], ['scroll', 'reject'], ['keyboard', 'resolve'], ['keyboard', 'reject']])('reanchors a page triggered by %s after %s', async (input, outcome) => {
+        const host = makeHost();
+        const page = Promise.withResolvers();
+        const frames = new Map();
+        let nextFrame = 0;
+        const flushFrames = () => {
+            const scheduled = [...frames.values()];
+            frames.clear();
+            scheduled.forEach(callback => callback(0));
+        };
+        const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const originalRect = HTMLElement.prototype.getBoundingClientRect;
+        const originalScroll = HTMLElement.prototype.scrollIntoView;
+        HTMLElement.prototype.scrollIntoView = () => {};
+        const bounds = (top, left, width, height) => ({
+            top, bottom: top + height, left, right: left + width, width, height,
+        });
+        vi.stubGlobal('innerHeight', 400);
+        vi.stubGlobal('innerWidth', 500);
+        vi.stubGlobal('requestAnimationFrame', callback => {
+            frames.set(++nextFrame, callback);
+            return nextFrame;
+        });
+        vi.stubGlobal('cancelAnimationFrame', id => frames.delete(id));
+        const geometry = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function () {
+            if (this.classList.contains('mention-dropdown')) {
+                const rows = this.querySelectorAll('.mention-item[data-index]').length;
+                const loader = this.querySelector('.mention-loading') ? 1 : 0;
+                const available = parseFloat(this.style.getPropertyValue('--mention-dropdown-available-height')) || 240;
+                return bounds(parseFloat(this.style.top) || 0, parseFloat(this.style.left) || 0,
+                    220, Math.min(240, available, (rows + loader) * 50));
+            }
+            if (this.classList.contains('mention')) return bounds(330, 45, 12, 20);
+            return originalRect.call(this);
+        });
+        try {
+            const search = vi.fn((_query, next) => next ? page.promise : {
+                items: [{ id: 1, name: 'Alice' }, { id: 2, name: 'Bob' }], nextPageUrl: '/next',
+            });
+            instance = new MentionJS(host, { debounceDelay: 0, searchFunction: search });
+            typeTrigger(host);
+            await vi.waitFor(() => expect(host.hasAttribute('aria-controls')).toBe(true));
+            const dropdown = document.querySelector('.mention-dropdown');
+            flushFrames();
+            expect(dropdown.style.top).toBe('230px');
+            if (input === 'keyboard') {
+                host.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+            } else {
+                dropdown.dispatchEvent(new Event('scroll'));
+            }
+            const selected = host.getAttribute('aria-activedescendant');
+            await vi.waitFor(() => expect(dropdown.querySelector('.mention-loading')).not.toBeNull());
+            flushFrames();
+            expect(dropdown.style.top).toBe('180px');
+            expect(host.getAttribute('aria-activedescendant')).toBe(selected);
+
+            if (outcome === 'reject') page.reject(new Error('page failed'));
+            else page.resolve({ items: Array.from({ length: 6 }, (_, index) =>
+                ({ id: index + 3, name: 'Person ' + (index + 3) })), nextPageUrl: null });
+            await vi.waitFor(() => expect(dropdown.querySelector('.mention-loading')).toBeNull());
+            flushFrames();
+            expect(dropdown.style.top).toBe(outcome === 'reject' ? '230px' : '90px');
+            expect(dropdown.querySelectorAll('[data-index]')).toHaveLength(outcome === 'reject' ? 2 : 8);
+            expect(host.getAttribute('aria-activedescendant')).toBe(selected);
+            expect(document.activeElement).toBe(host);
+            expect(search.mock.calls).toEqual([['', null], ['', '/next']]);
+        } finally {
+            instance?.destroy();
+            geometry.mockRestore();
+            if (originalScroll === undefined) delete HTMLElement.prototype.scrollIntoView;
+            else HTMLElement.prototype.scrollIntoView = originalScroll;
+            warning.mockRestore();
+            vi.unstubAllGlobals();
+        }
+    });
+});
+
+it('does not fetch an obsolete page when its position frame starts a newer query', async () => {
+    const host = makeHost('textarea');
+    const frames = new Map();
+    const originalScroll = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = () => {};
+    let nextFrame = 0;
+    let replaceOnRegistration = false;
+    const flushFrames = () => {
+        const callbacks = [...frames.values()];
+        frames.clear();
+        callbacks.forEach(callback => callback(0));
+    };
+    vi.stubGlobal('requestAnimationFrame', callback => {
+        const id = ++nextFrame;
+        frames.set(id, callback);
+        if (replaceOnRegistration) {
+            replaceOnRegistration = false;
+            host.value = '@b';
+            host.setSelectionRange(2, 2);
+            host.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        return id;
+    });
+    vi.stubGlobal('cancelAnimationFrame', id => frames.delete(id));
+    try {
+        const search = vi.fn((query, page) => page
+            ? [{ id: 3, name: 'Obsolete page' }]
+            : query ? [{ id: 2, name: 'Bob' }]
+                : { items: [{ id: 1, name: 'Alice' }], nextPageUrl: '/next' });
+        instance = new MentionJS(host, { debounceDelay: 0, searchFunction: search });
+        typeTrigger(host);
+        await vi.waitFor(() => expect(host.hasAttribute('aria-controls')).toBe(true));
+        flushFrames();
+        replaceOnRegistration = true;
+        host.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+        await vi.waitFor(() => expect(document.querySelector('.mention-name')?.textContent).toBe('Bob'));
+        flushFrames();
+        expect(search.mock.calls).toEqual([['', null], ['b', null]]);
+        expect(document.querySelector('.mention-dropdown.active .mention-loading')).toBeNull();
+        expect(document.getElementById(host.getAttribute('aria-activedescendant'))?.textContent).toContain('Bob');
+    } finally {
+        instance?.destroy();
+        if (originalScroll === undefined) delete HTMLElement.prototype.scrollIntoView;
+        else HTMLElement.prototype.scrollIntoView = originalScroll;
+        vi.unstubAllGlobals();
+    }
+});

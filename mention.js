@@ -2906,14 +2906,27 @@
             if (loadingGeneration === null) return;
 
             const dropdown = this._ui.el;
+            const ownsDropdown = requestId => !this._destroyed && this._ui.el === dropdown &&
+                requestId === this._searchSession.requestId;
+            const reposition = requestId => {
+                if (!ownsDropdown(requestId) || this._isComposing) return;
+                const currentToken = this._isTextarea
+                    ? this._currentTextareaToken()
+                    : this._isCurrentContentEditableToken();
+                if (currentToken) this._repositionDropdown();
+            };
             // renderLoading may start a new query that reuses the same node.
             const owner = this._searchSession.requestId;
             this._ui.showLoading();
-            if (this._destroyed || this._ui.el !== dropdown || owner !== this._searchSession.requestId) {
+            if (!ownsDropdown(owner)) {
                 this._searchSession.finishLoadingMore(loadingGeneration);
                 return;
             }
             try {
+                // Both the temporary indicator and the settled page change
+                // the height used to anchor an above-placed dropdown.
+                reposition(owner);
+                if (!ownsDropdown(owner)) return;
                 const prevLen = this._searchSession.items.length;
                 const pending = this._search(
                     this._searchSession.currentQuery,
@@ -2939,9 +2952,8 @@
                 if (prevLen === 0 && newItems.length > 0) {
                     // Replace the empty status row with the first selectable page.
                     this._ui.render(newItems, this._selectedIndex);
-                    if (this._destroyed || this._ui.el !== dropdown || requestId !== this._searchSession.requestId) return;
+                    if (!ownsDropdown(requestId)) return;
                     this._syncActiveDescendant();
-                    this._repositionDropdown();
                 } else {
                     this._ui.appendItems(newItems, prevLen, this._selectedIndex);
                 }
@@ -2949,7 +2961,15 @@
                 warnSafely('MentionJS: load more failed', err);
             } finally {
                 if (this._searchSession.finishLoadingMore(loadingGeneration)) {
+                    const requestId = this._searchSession.requestId;
                     this._ui.hideLoading();
+                    // A custom loader's removal can also replace the query.
+                    // Measure the final row set only for the current token.
+                    try {
+                        reposition(requestId);
+                    } catch (error) {
+                        warnSafely('MentionJS: load more failed', error);
+                    }
                 }
             }
         }
