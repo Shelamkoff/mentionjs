@@ -686,3 +686,28 @@ it.each(['textarea', 'contenteditable'])('push stops when reading the mention re
     expect((mode === 'textarea' ? host.value : host.textContent).trim()).toBe('@New');
     expect(instance.getMentions().map(item => item.name)).toEqual(['New']);
 });
+
+it('does not commit a mention when a custom result cancels its click', async () => {
+    const host = makeHost('textarea');
+    instance = new MentionJS(host, {
+        searchFunction: async () => [{ id: 1, name: 'Alice' }],
+        renderItem() {
+            const item = document.createElement('div');
+            item.textContent = 'Alice';
+            item.addEventListener('click', event => event.preventDefault(), { once: true });
+            return item;
+        },
+    });
+    typeTrigger(host);
+    const option = await vi.waitFor(() => {
+        const option = document.querySelector('[role="option"]');
+        expect(option).not.toBeNull();
+        return option;
+    });
+
+    option.click();
+    expect(host.value).toBe('@');
+    expect(instance.getMentions()).toEqual([]);
+    option.click();
+    expect(instance.getMentions()).toMatchObject([{ id: 1, name: 'Alice' }]);
+});

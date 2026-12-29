@@ -1177,6 +1177,7 @@
             if (!this._ui.el) return;
 
             this._h.ddClick = (e) => {
+                if (e.defaultPrevented) return;
                 const item = e.target.closest('.mention-item[data-index]');
                 if (!item) return;
                 const data = this._searchSession.items[parseInt(item.dataset.index)];
