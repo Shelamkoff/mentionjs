@@ -4383,6 +4383,29 @@ describe('MentionJS ambiguous textarea edits and identity protection', () => {
 });
 
 describe('MentionJS pending native textarea edits', () => {
+    it('keeps an unchanged mention after a later host listener cancels beforeinput', () => {
+        const textarea = document.createElement('textarea');
+        document.body.appendChild(textarea);
+        const mention = new MentionJS(textarea);
+        textarea.focus();
+        mention.push({ id: 42, name: 'Alice' });
+        try {
+            textarea.setSelectionRange(0, 6);
+            textarea.addEventListener('beforeinput', (event) => event.preventDefault());
+            expect(beforeInput(textarea, 'insertText', 'unused').defaultPrevented).toBe(true);
+            expect(mention.getMentions()).toEqual([
+                { id: 42, name: 'Alice', start: 0, end: 6 },
+            ]);
+
+            textarea.value = '@Alice hello ';
+            expect(mention.getMentions()).toEqual([
+                { id: 42, name: 'Alice', start: 0, end: 6 },
+            ]);
+        } finally {
+            mention.destroy();
+        }
+    });
+
     it('getMentions does not consume a beforeinput range before the native input', () => {
         const textarea = document.createElement('textarea');
         document.body.appendChild(textarea);

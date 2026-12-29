@@ -708,7 +708,7 @@
                 'deleteByCut',
             ]);
 
-            if (!supported.has(inputType)) {
+            if (event.defaultPrevented || !supported.has(inputType)) {
                 this._edit = null;
                 return;
             }
@@ -728,12 +728,15 @@
                 start,
                 end,
                 value: element.value,
+                event,
             };
         }
 
         reconcile(text) {
             const previousText = this._value ?? '';
-            const edit = this._edit;
+            // A host listener can cancel beforeinput after our listener returns.
+            // Its selection then describes an intention, not a committed edit.
+            const edit = this._edit?.event.defaultPrevented ? null : this._edit;
 
             // An actual input may replace a selected mention with identical
             // visible text. The beforeinput range still proves the original
@@ -1287,7 +1290,6 @@
         }
 
         _onTextareaBeforeInput(e) {
-            if (e.defaultPrevented) return;
             this._textareaMentions.captureEdit(this._el, e);
         }
 

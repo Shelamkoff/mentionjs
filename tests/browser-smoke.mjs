@@ -1351,6 +1351,42 @@ try {
         JSON.stringify(nativeBoundaryTyping));
 
 
+    // A canceled native edit must not supply the range for a later
+    // programmatic assignment that preserves the committed mention.
+    await request(base + '/url', 'POST', { url: fixtureUrl });
+    await execute(`
+        const textarea = document.getElementById('textarea');
+        textarea.focus();
+        window.__instance = new MentionJS(textarea);
+        window.__instance.push({ id: 42, name: 'Alice' });
+        textarea.setSelectionRange(0, 6);
+        window.__cancelledEdit = null;
+        textarea.addEventListener('beforeinput', event => {
+            window.__cancelledEdit = {
+                start: textarea.selectionStart,
+                end: textarea.selectionEnd,
+            };
+            event.preventDefault();
+        }, { once: true });
+    `);
+    await sendKeys('x');
+    const cancelledTextarea = await execute(`
+        const textarea = document.getElementById('textarea');
+        const unchanged = textarea.value === '@Alice ';
+        textarea.value = '@Alice hello ';
+        return {
+            edit: window.__cancelledEdit,
+            unchanged,
+            mentions: window.__instance.getMentions(),
+        };
+    `);
+    assert(cancelledTextarea.edit?.start === 0 && cancelledTextarea.edit?.end === 6 &&
+        cancelledTextarea.unchanged && cancelledTextarea.mentions.length === 1 &&
+        cancelledTextarea.mentions[0].id === 42 &&
+        cancelledTextarea.mentions[0].start === 0 && cancelledTextarea.mentions[0].end === 6,
+        'Canceled textarea edit invalidated a preserved mention: ' + JSON.stringify(cancelledTextarea));
+
+
     // Browser-level regression: a composing Enter must not select a mention.
     for (const kind of ['textarea', 'editor']) {
         await request(base + '/url', 'POST', { url: fixtureUrl });
