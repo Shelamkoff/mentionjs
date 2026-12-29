@@ -545,9 +545,14 @@ try {
             const expected = identical && after.start !== start
                 ? [] : [{id:keep,name,start:survivorStart,end:survivorStart + 6}];
             const expectedValue = identical ? '@Alice ' : keep === 'second' ? '| @Carol ' : '@Alice | ';
-            assert(state.value === expectedValue && JSON.stringify(state.mentions) === JSON.stringify(expected),
+            // WebDriver can serialize object properties in a different
+            // order; compare every own field and the ordered record count.
+            const sameMentions = actual => Array.isArray(actual) && actual.length === expected.length &&
+                actual.every((mention, index) => Object.keys(mention).length === 4 &&
+                    ['id', 'name', 'start', 'end'].every(field => mention[field] === expected[index][field]));
+            assert(state.value === expectedValue && sameMentions(state.mentions),
                 'Native deletion misattributed a committed ID: ' + label);
-            assert(!earlyRead || JSON.stringify(state.inspected) === JSON.stringify([expected]),
+            assert(!earlyRead || (state.inspected.length === 1 && sameMentions(state.inspected[0])),
                 'Early host read exposed an incorrect ID: ' + label);
         }
     }
