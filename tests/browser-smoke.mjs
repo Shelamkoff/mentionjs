@@ -3294,6 +3294,73 @@ try {
         }
     }
 
+    // Native textarea line endings define UTF-16 ranges, not the
+    // provider's spelling of CR/LF. A real unrelated edit must keep the ID.
+    for (const name of ['A😀 B', 'A😀\nB', 'A😀\rB', 'A😀\r\nB']) {
+        for (const mode of ['push', 'select']) {
+            const prefix = '😀 ', suffix = ', tail';
+            const token = '@' + name.replace(/\r\n?/g, '\n');
+            const record = { id: 'original', name, start: prefix.length, end: prefix.length + token.length };
+            await execute(`
+                const [name, mode, prefix, suffix] = arguments;
+                const host = document.createElement('textarea');
+                document.body.append(host);
+                host.value = prefix + suffix;
+                host.focus(); host.setSelectionRange(prefix.length, prefix.length);
+                const state = window.__lineEndings = { host, selected: [], trusted: [] };
+                const m = state.instance = new MentionJS(host, {
+                    debounceDelay: 0,
+                    searchFunction: async () => [{ id: 'original', name }],
+                    onMentionSelect: value => state.selected.push(value),
+                });
+                host.addEventListener('input', event => { if (event.isTrusted) state.trusted.push(event.inputType); });
+                if (mode === 'push') m.push({ id: 'original', name });
+            `, [name, mode, prefix, suffix]);
+            try {
+                if (mode === 'select') {
+                    await sendKeys('@');
+                    await waitFor(() => execute('return !!document.querySelector(".mention-dropdown.active [data-index]")'),
+                        Boolean, 'Textarea line-ending fixture did not open a suggestion');
+                    await sendKeys('\uE007');
+                }
+                const committed = await execute(`
+                    const s = window.__lineEndings, { host } = s;
+                    const rows = s.instance.getMentions();
+                    return { text: host.value, start: host.selectionStart, end: host.selectionEnd,
+                        rows, selected: s.selected, slices: rows.map(r => host.value.slice(r.start, r.end)) };
+                `);
+                assert(committed.text === prefix + token + suffix &&
+                    committed.start === record.end && committed.end === record.end &&
+                    JSON.stringify(committed.rows) === JSON.stringify([record]) &&
+                    JSON.stringify(committed.slices) === JSON.stringify([token]) &&
+                    JSON.stringify(committed.selected) === JSON.stringify(mode === 'push' ? [] : [{ id: 'original', name }]),
+                    'Textarea line-ending range/callback mismatch: ' + JSON.stringify({ mode, name, committed }));
+                await execute(`
+                    const { host } = window.__lineEndings;
+                    host.setSelectionRange(host.value.length, host.value.length);
+                `);
+                await sendKeys('!');
+                const next = await execute(`
+                    const s = window.__lineEndings, { host } = s;
+                    const afterEdit = s.instance.getMentions(), start = host.value.length;
+                    s.instance.push({ id: 'next', name: 'Next' });
+                    return { afterEdit, final: s.instance.getMentions(), text: host.value, start, trusted: s.trusted };
+                `);
+                assert(next.trusted.includes('insertText') &&
+                    JSON.stringify(next.afterEdit) === JSON.stringify([record]) &&
+                    JSON.stringify(next.final) === JSON.stringify([record,
+                        { id: 'next', name: 'Next', start: next.start, end: next.start + 5 }]) &&
+                    next.text.slice(record.start, record.end) === token,
+                    'Textarea line-ending identity did not survive native edit and push: ' + JSON.stringify({ mode, name, next }));
+            } finally {
+                await execute(`
+                    const s = window.__lineEndings; s.instance.destroy(); s.host.remove();
+                    delete window.__lineEndings;
+                `);
+            }
+        }
+    }
+
     await execute('window.__browserSmokePassed = true; return true;');
     console.log(`MentionJS ${BROWSER} ${BUNDLE} smoke tests passed`);
 } catch (error) {

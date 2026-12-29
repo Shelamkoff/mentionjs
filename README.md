@@ -230,6 +230,8 @@ Returns an array of all committed mentions.
 [{ id: 1, name: 'Alice', start: 0, end: 6 }]
 ```
 
+Textarea renders CRLF and lone CR in a display name as LF, matching the native value API. Offsets refer to this displayed text; the returned name and selection callback retain the provider’s original string.
+
 **ContentEditable** returns id and name only:
 
 ```js

@@ -148,6 +148,12 @@
         return row;
     }
 
+    // The textarea value API normalizes CRLF and lone CR to LF. Calculate
+    // ranges from that rendered text while retaining the provider's name.
+    function textareaMentionText(trigger, name) {
+        return trigger + name.replace(/\r\n?/g, '\n');
+    }
+
     function followingSeparator(text) {
         if (/^[\s\u00A0]/u.test(text)) return 'space';
         if (/^[,;!?]/u.test(text)) return 'punctuation';
@@ -872,7 +878,7 @@
                 mention.end >= mention.start &&
                 mention.end <= text.length &&
                 text.substring(mention.start, mention.end) ===
-                    this._trigger + mention.name
+                    textareaMentionText(this._trigger, mention.name)
             ));
 
             this.acknowledge(text);
@@ -2211,7 +2217,7 @@
                 return;
             }
 
-            const mentionText = this._opts.trigger + data.name;
+            const mentionText = textareaMentionText(this._opts.trigger, data.name);
             const before = this._el.value.substring(0, this._mentionStart);
             const after = this._el.value.substring(this._mentionEnd);
             const separatorKind = followingSeparator(after);
@@ -3244,7 +3250,7 @@
             if (this._isTextarea) {
                 this._textareaMentions.sync(this._el);
                 const text = this._el.value;
-                const mentionText = this._opts.trigger + name;
+                const mentionText = textareaMentionText(this._opts.trigger, name);
                 const hasCaret = this._isHostFocused();
                 const start = hasCaret ? (this._el.selectionStart ?? text.length) : text.length;
                 const end = hasCaret ? (this._el.selectionEnd ?? start) : start;
