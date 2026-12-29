@@ -1876,6 +1876,74 @@ try {
         }
     }
 
+
+    // A formatted suffix can start with a line break or another editing
+    // boundary. Neither public insertion nor keyboard acceptance may place
+    // the caret on the opposite side of that boundary.
+    for (const mode of ['push', 'select']) {
+        for (const markup of [
+            '<br>,tail',
+            '<em><br>,tail</em>',
+            '<em><strong><br> tail</strong></em>',
+            '<div>,tail</div>',
+            '<div> tail</div>',
+            '<em><span contenteditable="false">badge</span>,tail</em>',
+        ]) {
+            await execute(`
+                window.__instance?.destroy();
+                const editor = document.getElementById('editor');
+                const [mode, markup] = arguments;
+                editor.innerHTML = markup;
+                window.__separatorSuffix = editor.firstChild;
+                editor.focus();
+                window.getSelection().collapse(editor, 0);
+                window.__instance = new MentionJS(editor, {
+                    debounceDelay: 0,
+                    searchFunction: async () => [{ id: 1, name: 'Alice' }],
+                });
+                if (mode === 'push') window.__instance.push({ id: 1, name: 'Alice' });
+            `, [mode, markup]);
+            if (mode === 'select') {
+                await sendKeys('@');
+                await waitFor(() => execute(
+                    "return !!document.querySelector('.mention-dropdown.active [data-index=\"0\"]');"
+                ), Boolean, 'Boundary fixture dropdown did not open');
+                await sendKeys('\uE007'); // Enter
+            }
+            const before = await execute(`
+                const span = document.getElementById('editor').querySelector('span.mention');
+                const separator = span.nextSibling;
+                const sel = window.getSelection();
+                return {
+                    separator: separator.nodeType === Node.TEXT_NODE ? separator.data : null,
+                    adjacent: separator.nextSibling === window.__separatorSuffix,
+                    suffix: window.__separatorSuffix.outerHTML,
+                    caret: sel.anchorNode === separator && sel.anchorOffset === 1 && sel.isCollapsed,
+                    mention: window.__instance.getMentions(),
+                };
+            `);
+            assert(before.separator === '\u00A0' && before.adjacent && before.caret &&
+                JSON.stringify(before.mention) === JSON.stringify([{ id: '1', name: 'Alice' }]),
+                'Insertion crossed editing boundary: ' + JSON.stringify({ mode, markup, before }));
+            // Native continuation must edit the insertion line, not the
+            // following block, readonly badge, or line after a nested BR.
+            await sendKeys('X');
+            const after = await execute(`
+                const span = document.getElementById('editor').querySelector('span.mention');
+                const suffix = window.__separatorSuffix;
+                const range = document.createRange();
+                range.setStartAfter(span);
+                range.setEndBefore(suffix);
+                return { prefix: range.toString(), suffix: suffix.outerHTML,
+                    mention: window.__instance.getMentions(), sameSuffix: suffix.isConnected };
+            `);
+            assert((after.prefix === '\u00A0X' || after.prefix === ' X') && after.sameSuffix &&
+                after.suffix === before.suffix &&
+                JSON.stringify(after.mention) === JSON.stringify(before.mention),
+                'Native continuation crossed editing boundary: ' + JSON.stringify({ mode, markup, after }));
+        }
+    }
+
     // A blur without compositionend must not leave keyboard selection disabled.
     for (const kind of ['textarea', 'editor']) {
         await request(base + '/url', 'POST', { url: fixtureUrl });

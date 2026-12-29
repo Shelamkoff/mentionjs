@@ -2055,8 +2055,7 @@
             span.dataset.mentionName = data.name;
             span.removeAttribute('id');
 
-            const next = span.nextSibling;
-            const nextText = this._findEdgeTextNode(next, false);
+            const nextText = this._findAdjacentSeparatorText(span.nextSibling);
             const separatorKind = followingSeparator(nextText?.textContent ?? '');
 
             if (separatorKind === 'space') {
@@ -2373,26 +2372,33 @@
             return null;
         }
 
+        _findAdjacentSeparatorText(node) {
+            // A separator is adjacent only until the first editing boundary.
+            const edge = this._findEdgeEditableNode(node, false, true);
+            return edge?.nodeType === Node.TEXT_NODE ? edge : null;
+        }
+
         // Boundary operations must stop at the nearest visible editing unit.
         // Text-only traversal skips <br> and can target a mention past a break.
-        _findEdgeEditableNode(node, fromEnd) {
+        _findEdgeEditableNode(node, fromEnd, stopAtBlock = false) {
             if (!node) return null;
             if (this._isMentionSpan(node)) return node;
             if (node.nodeType === Node.TEXT_NODE) {
                 return node.textContent.length ? node : null;
             }
             if (node.nodeType !== Node.ELEMENT_NODE) return null;
-            if (node.tagName === 'BR' || explicitEditableState(node) === false) return node;
+            if (node.tagName === 'BR' || explicitEditableState(node) === false ||
+                (stopAtBlock && this._isBlockBoundaryElement(node))) return node;
 
             const children = node.childNodes;
             if (fromEnd) {
                 for (let i = children.length - 1; i >= 0; i--) {
-                    const found = this._findEdgeEditableNode(children[i], true);
+                    const found = this._findEdgeEditableNode(children[i], true, stopAtBlock);
                     if (found) return found;
                 }
             } else {
                 for (let i = 0; i < children.length; i++) {
-                    const found = this._findEdgeEditableNode(children[i], false);
+                    const found = this._findEdgeEditableNode(children[i], false, stopAtBlock);
                     if (found) return found;
                 }
             }
@@ -3118,8 +3124,7 @@
                     this._el.appendChild(span);
                 }
 
-                const next = span.nextSibling;
-                const nextText = this._findEdgeTextNode(next, false);
+                const nextText = this._findAdjacentSeparatorText(span.nextSibling);
                 const separatorKind = followingSeparator(nextText?.textContent ?? '');
                 const separator = separatorKind === 'missing'
                     ? document.createTextNode('\u00A0')

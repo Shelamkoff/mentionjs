@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import MentionModule from '../mention.js';
 
 const MentionJS = MentionModule?.default ?? MentionModule;
@@ -159,6 +159,53 @@ describe('formatted content immediately after a committed mention', () => {
         setCaret(editor, 0);
         instance.push({ id: 1, name: 'Alice' });
         expect(editor.textContent).toBe('@Alice\u00A0hello');
+        expect(instance.getMentions()).toEqual([{ id: '1', name: 'Alice' }]);
+    });
+});
+
+describe('separator lookup respects editing boundaries', () => {
+    it.each(['push', 'select'].flatMap(mode => [
+        '<br>,tail',
+        '<em><br>,tail</em>',
+        '<em><strong><br> tail</strong></em>',
+        '<div>,tail</div>',
+        '<div> tail</div>',
+        '<em><span contenteditable="false">badge</span>,tail</em>',
+    ].map(markup => [mode, markup])))('%s keeps the insertion caret before %s', async (mode, markup) => {
+        const editor = document.createElement('div');
+        editor.setAttribute('contenteditable', 'true');
+        editor.innerHTML = markup;
+        const suffix = editor.firstChild;
+        document.body.appendChild(editor);
+        editor.focus();
+        const instance = new MentionJS(editor, {
+            debounceDelay: 0,
+            searchFunction: async () => [{ id: 1, name: 'Alice' }],
+        });
+        instances.push(instance);
+        setCaret(editor, 0);
+
+        if (mode === 'push') {
+            instance.push({ id: 1, name: 'Alice' });
+        } else {
+            editor.dispatchEvent(new InputEvent('beforeinput', {
+                bubbles: true, cancelable: true, inputType: 'insertText', data: '@',
+            }));
+            await vi.waitFor(() => {
+                expect(document.querySelector('.mention-dropdown.active [data-index="0"]')).not.toBeNull();
+            });
+            editor.dispatchEvent(new KeyboardEvent('keydown', {
+                key: 'Enter', bubbles: true, cancelable: true,
+            }));
+        }
+
+        const mention = editor.querySelector('span.mention');
+        const separator = mention.nextSibling;
+        expect(separator.nodeType).toBe(Node.TEXT_NODE);
+        expect(separator.data).toBe('\u00A0');
+        expect(separator.nextSibling).toBe(suffix);
+        expect(window.getSelection().anchorNode).toBe(separator);
+        expect(window.getSelection().anchorOffset).toBe(1);
         expect(instance.getMentions()).toEqual([{ id: '1', name: 'Alice' }]);
     });
 });
