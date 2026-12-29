@@ -1818,20 +1818,9 @@
                     return;
                 }
 
-                e.preventDefault();
-                this._invalidateMentionMetadata(span);
-
                 const removal = removeGraphemeBefore(spanText, offset);
                 const newText = removal.text;
-                const newOffset = removal.offset;
-                const tn = span.firstChild;
-
-                if (tn?.nodeType === Node.TEXT_NODE) {
-                    tn.textContent = newText;
-                } else {
-                    span.textContent = newText;
-                }
-                setCaretAt(span.firstChild, newOffset);
+                if (!this._deleteMentionGrapheme(e, span, spanText, removal)) return;
                 if (!this._dispatchContentEditableInput(e.inputType)) return;
 
                 if (!isActive) span.classList.add('active');
@@ -1854,14 +1843,12 @@
                     return;
                 }
 
-                e.preventDefault();
-                this._invalidateMentionMetadata(span);
-
                 const removal = removeGraphemeAt(spanText, offset);
                 const newText = removal.text;
-                const newOffset = removal.offset;
 
                 if (newText.length === 0) {
+                    e.preventDefault();
+                    this._invalidateMentionMetadata(span);
                     const prev = span.previousSibling;
                     const next = span.nextSibling;
                     span.remove();
@@ -1884,6 +1871,8 @@
                     offset < this._opts.trigger.length &&
                     !newText.startsWith(this._opts.trigger)
                 ) {
+                    e.preventDefault();
+                    this._invalidateMentionMetadata(span);
                     const tn = document.createTextNode(newText);
                     span.parentNode.insertBefore(tn, span);
                     span.remove();
@@ -1893,13 +1882,7 @@
                     return;
                 }
 
-                const tn = span.firstChild;
-                if (tn?.nodeType === Node.TEXT_NODE) {
-                    tn.textContent = newText;
-                } else {
-                    span.textContent = newText;
-                }
-                setCaretAt(span.firstChild, newOffset);
+                if (!this._deleteMentionGrapheme(e, span, spanText, removal)) return;
                 if (!this._dispatchContentEditableInput(e.inputType)) return;
 
                 if (!isActive) span.classList.add('active');
@@ -2242,6 +2225,45 @@
             prefix.selectNodeContents(span);
             prefix.setEnd(container, range.startOffset);
             return prefix.toString().length;
+        }
+
+        _deleteMentionGrapheme(event, span, previousText, removal) {
+            // The grapheme was located in flattened UTF-16 text. Map that
+            // interval to the actual text nodes before modifying any of them.
+            // Replacing only firstChild with the full new text duplicates
+            // later children; replacing the whole span discards formatting.
+            const count = previousText.length - removal.text.length;
+            const start = removal.offset;
+            const end = start + count;
+            const walker = document.createTreeWalker(span, window.NodeFilter.SHOW_TEXT);
+            const edits = [];
+            let position = 0;
+            let planned = 0;
+            for (let node = walker.nextNode(); node && position < end; node = walker.nextNode()) {
+                const next = position + node.length;
+                const from = Math.max(start, position);
+                const to = Math.min(end, next);
+                if (from < to) {
+                    if (!this._ownsEditingNode(node)) break;
+                    edits.push({ node, offset: from - position, count: to - from });
+                    planned += to - from;
+                }
+                position = next;
+            }
+
+            // Do not partially mutate an interval crossing another editing
+            // host or a non-editable subtree. Reconcile native input instead.
+            if (count <= 0 || planned !== count) {
+                this._captureNativeMentionEdit(span, event);
+                return false;
+            }
+
+            event.preventDefault();
+            this._invalidateMentionMetadata(span);
+            for (const edit of edits) edit.node.deleteData(edit.offset, edit.count);
+            const first = edits[0];
+            setCaretAt(first.node, first.offset);
+            return true;
         }
 
         _unwrapMentionSpan(span, sel = window.getSelection()) {

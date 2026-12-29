@@ -1685,6 +1685,68 @@ try {
             'Formatted boundary regression: ' + JSON.stringify({ direction, state }));
     }
 
+
+    // Actual Backspace/Delete inside formatted mention text must remove exactly
+    // one grapheme, preserve surrounding inline nodes and search the edited text.
+    for (const scenario of [
+        { name: 'Alice', html: '@A<b>li</b>ce', offset: 3, key: '\uE003', text: '@Aice', caret: 2, format: ['i'] },
+        { name: 'Alice', html: '@A<b>li</b>ce', offset: 3, key: '\uE017', text: '@Alce', caret: 3, format: ['l'] },
+        { name: 'Ae\u0301ce', html: '@A<b>e</b><i>\u0301</i>ce', offset: 4, key: '\uE003', text: '@Ace', caret: 2, format: ['', ''] },
+        { name: 'Ae\u0301ce', html: '@A<b>e</b><i>\u0301</i>ce', offset: 2, key: '\uE017', text: '@Ace', caret: 2, format: ['', ''] },
+    ]) {
+        for (const formatted of [false, true]) {
+            await request(base + '/url', 'POST', { url: fixtureUrl });
+            await execute(`
+                const [scenario, formatted] = arguments;
+                const editor = document.getElementById('editor');
+                editor.innerHTML = '<span class="mention" data-mention-id="one" data-mention-name="' +
+                    scenario.name + '">' + (formatted ? scenario.html : '@' + scenario.name) + '</span> tail';
+                const span = editor.firstElementChild;
+                const formats = Array.from(span.querySelectorAll('b, i'));
+                window.__deletion = { span, formats, queries: [], inputs: 0 };
+                editor.addEventListener('input', () => { window.__deletion.inputs++; });
+                editor.focus();
+                window.__instance = new MentionJS(editor, {
+                    debounceDelay: 0,
+                    searchFunction: async query => {
+                        window.__deletion.queries.push(query);
+                        return [{ id: 'two', name: 'Suggestion' }];
+                    },
+                });
+                let offset = scenario.offset;
+                const walker = document.createTreeWalker(span, NodeFilter.SHOW_TEXT);
+                for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+                    if (offset <= node.length) {
+                        window.getSelection().collapse(node, offset);
+                        break;
+                    }
+                    offset -= node.length;
+                }
+            `, [scenario, formatted]);
+            await sendKeys(scenario.key);
+            const state = await waitFor(() => execute(`
+                const editor = document.getElementById('editor'), s = window.getSelection();
+                if (!window.__deletion.queries.length) return null;
+                const prefix = document.createRange();
+                prefix.selectNodeContents(editor);
+                prefix.setEnd(s.anchorNode, s.anchorOffset);
+                const { span, formats, queries, inputs } = window.__deletion;
+                return {
+                    text: editor.textContent, caret: prefix.toString().length,
+                    collapsed: s.isCollapsed, mentions: window.__instance.getMentions(),
+                    format: formats.map(node => node.textContent),
+                    sameNodes: formats.every(node => span.contains(node)) && span.isConnected,
+                    inputs, queries, dropdown: !!document.querySelector('.mention-dropdown.active'),
+                };
+            `), state => state !== null && state.dropdown, 'Formatted deletion did not retain the current search');
+            assert(state.text === scenario.text + ' tail' && state.caret === scenario.caret &&
+                state.collapsed && state.mentions.length === 0 && state.sameNodes &&
+                JSON.stringify(state.format) === JSON.stringify(formatted ? scenario.format : []) &&
+                state.inputs === 1 && JSON.stringify(state.queries) === JSON.stringify([scenario.text.slice(1)]),
+                'Formatted grapheme deletion mismatch: ' + JSON.stringify({ scenario, formatted, state }));
+        }
+    }
+
     // Verify the updated public-API controls in the actual HTML demo.
     await request(base + '/url', 'POST', { url: siteUrl });
     await waitFor(

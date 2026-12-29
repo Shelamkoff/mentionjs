@@ -176,3 +176,55 @@ describe('formatted line-break boundaries', () => {
         expect(instance.getMentions().some(item => item.id === 'second')).toBe(true);
     });
 });
+
+describe('grapheme deletion inside a formatted mention', () => {
+    it.each([
+        { name: 'Alice', html: '@A<b>li</b>ce', offset: 3, type: 'deleteContentBackward', text: '@Aice', caret: 2, format: ['i'] },
+        { name: 'Alice', html: '@A<b>li</b>ce', offset: 3, type: 'deleteContentForward', text: '@Alce', caret: 3, format: ['l'] },
+        { name: 'Alice', html: '<b>@A</b><i>li</i>ce', offset: 3, type: 'deleteContentBackward', text: '@Aice', caret: 2, format: ['@A', 'i'] },
+        { name: 'Ae\u0301ce', html: '@A<b>e</b><i>\u0301</i>ce', offset: 4, type: 'deleteContentBackward', text: '@Ace', caret: 2, format: ['', ''] },
+        { name: 'Ae\u0301ce', html: '@A<b>e</b><i>\u0301</i>ce', offset: 2, type: 'deleteContentForward', text: '@Ace', caret: 2, format: ['', ''] },
+    ])('edits exactly one grapheme: $type, $html', async scenario => {
+        const { editor, instance } = createEditor(
+            `<span class="mention" data-mention-id="one" data-mention-name="${scenario.name}">${scenario.html}</span> tail`
+        );
+        const span = editor.firstElementChild;
+        const formats = [...span.querySelectorAll('b, i')];
+        let offset = scenario.offset;
+        const walker = document.createTreeWalker(span, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            if (offset <= node.length) { setCaret(node, offset); break; }
+            offset -= node.length;
+        }
+        let inputs = 0;
+        editor.addEventListener('input', () => { inputs++; });
+        expect(instance.getMentions()).toEqual([{ id: 'one', name: scenario.name }]);
+        expect(edit(editor, scenario.type).defaultPrevented).toBe(true);
+        expect(editor.textContent).toBe(scenario.text + ' tail');
+        expect([...span.querySelectorAll('b, i')]).toEqual(formats);
+        expect(formats.map(node => node.textContent)).toEqual(scenario.format);
+        expect(instance.getMentions()).toEqual([]);
+        expect(inputs).toBe(1);
+        const selection = window.getSelection(), prefix = document.createRange();
+        prefix.selectNodeContents(editor);
+        prefix.setEnd(selection.anchorNode, selection.anchorOffset);
+        expect(selection.isCollapsed).toBe(true);
+        expect(prefix.toString().length).toBe(scenario.caret);
+        await vi.waitFor(() => expect(document.querySelector('.mention-dropdown.active')).not.toBeNull());
+    });
+
+    it('does not partially delete a grapheme across a non-editable child before a canceled native edit', () => {
+        const { editor, instance } = createEditor(
+            '<span class="mention" data-mention-id="one" data-mention-name="Ae\u0301ce">@A<b>e</b><i contenteditable="false">\u0301</i>ce</span>'
+        );
+        const span = editor.firstElementChild;
+        setCaret(span.firstChild, 2);
+        let inputs = 0;
+        editor.addEventListener('input', () => { inputs++; });
+        editor.addEventListener('beforeinput', event => event.preventDefault(), { once: true });
+        edit(editor, 'deleteContentForward');
+        expect(span.textContent).toBe('@Ae\u0301ce');
+        expect(instance.getMentions()).toEqual([{ id: 'one', name: 'Ae\u0301ce' }]);
+        expect(inputs).toBe(0);
+    });
+});
