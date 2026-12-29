@@ -1168,3 +1168,47 @@ it.each(['selection-callback', 'selection-input', 'programmatic-input'])(
         expect(editor.textContent).toBe('@Edited\u00A0');
     }
 );
+
+describe('body-attached dropdown containing block', () => {
+    it.each([
+        ['static', 0, 0],
+        ['relative', 55, 42],
+    ])('translates document coordinates for a %s body', async (position, originX, originY) => {
+        const originalStyle = document.body.getAttribute('style');
+        document.body.style.cssText = 'position:' + position + ';margin:35px 48px;border:7px solid transparent';
+        const bounds = (top, left, width, height) => ({
+            top, bottom: top + height, left, right: left + width, width, height,
+        });
+        const geometry = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function () {
+            if (this === document.body) return bounds(35, 48, 704, 1400);
+            if (this.classList.contains('mention-dropdown')) {
+                return bounds((parseFloat(this.style.top) || 0) + originY,
+                    (parseFloat(this.style.left) || 0) + originX, 220, 100);
+            }
+            if (this.classList.contains('mention')) return bounds(150, 200, 12, 20);
+            return bounds(0, 0, 0, 0);
+        });
+        vi.spyOn(document.body, 'clientLeft', 'get').mockReturnValue(7);
+        vi.spyOn(document.body, 'clientTop', 'get').mockReturnValue(7);
+        vi.stubGlobal('innerHeight', 600);
+        vi.stubGlobal('innerWidth', 800);
+        try {
+            const host = makeHost();
+            instance = new MentionJS(host, { searchFunction: async () => [{ id: 1, name: 'Alice' }] });
+            typeTrigger(host);
+            await vi.waitFor(() => {
+                const dropdown = document.querySelector('.mention-dropdown.active');
+                expect(dropdown).not.toBeNull();
+                const rect = dropdown.getBoundingClientRect();
+                expect([rect.left, rect.top]).toEqual([200, 170]);
+            });
+        } finally {
+            instance?.destroy();
+            geometry.mockRestore();
+            vi.restoreAllMocks();
+            vi.unstubAllGlobals();
+            if (originalStyle === null) document.body.removeAttribute('style');
+            else document.body.setAttribute('style', originalStyle);
+        }
+    });
+});

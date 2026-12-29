@@ -410,6 +410,28 @@
             const below = Math.max(0, vh - margin - cursorY);
             const above = Math.max(0, cursorY - lineHeight - margin);
 
+            // The body-attached absolute dropdown normally uses the initial
+            // containing block. A positioned body (or document root) instead
+            // uses that element's padding edge. Convert document coordinates
+            // before measuring the list or clamping it to the viewport.
+            let originX = 0, originY = 0;
+            const positioned = node => {
+                const position = window.getComputedStyle(node).position;
+                return position && position !== 'static';
+            };
+            const containingBlock = [document.body, document.documentElement].find(positioned);
+            if (containingBlock) {
+                const bounds = containingBlock.getBoundingClientRect();
+                const pageScroller = containingBlock === document.scrollingElement;
+                originX = bounds.left + containingBlock.clientLeft + window.scrollX -
+                    (pageScroller ? 0 : containingBlock.scrollLeft);
+                originY = bounds.top + containingBlock.clientTop + window.scrollY -
+                    (pageScroller ? 0 : containingBlock.scrollTop);
+            }
+            if (layout !== this._layout) return;
+            top -= originY;
+            left -= originX;
+
             element.style.top = top + 'px';
             element.style.left = left + 'px';
             // Measure at the larger available height. The default stylesheet

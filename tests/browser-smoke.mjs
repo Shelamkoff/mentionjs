@@ -2447,6 +2447,94 @@ try {
         }
     }
 
+    // An absolutely positioned list is attached to body, but the document
+    // coordinates of the rendered trigger are not body-padding coordinates.
+    await request(base + '/url', 'POST', { url: fixtureUrl });
+    const bodyAnchorCases = [
+        { label: 'static body margin', body: 'margin:35px 48px;border:7px solid transparent', x:90, y:80 },
+        { label: 'positioned body', body: 'position:relative;margin:35px 48px;border:7px solid transparent', x:90, y:80 },
+        { label: 'offset and scrolled body', body: 'position:relative;margin:35px 48px;border:7px solid transparent;left:25px;top:15px', x:570, y:690, scroll:200, above:true },
+        { label: 'positioned document root', html: 'position:relative;margin:20px;border:6px solid transparent',
+            body: 'margin:35px 48px;border:7px solid transparent', x:610, y:690, scroll:200, above:true },
+        { label: 'locally scrollable positioned body', html: 'overflow:hidden',
+            body: 'position:relative;margin:35px 48px;border:7px solid transparent;height:500px;overflow:auto', x:90, y:350, localScroll:150 },
+        { label: 'scaled editor in positioned body', body: 'position:relative;margin:35px 48px;border:7px solid transparent',
+            x:90, y:80, scale:'0.7,1.3' },
+    ];
+    for (const kind of ['textarea', 'editor']) {
+        for (const scenario of bodyAnchorCases) {
+            const frame = await execute(`
+                const [kind, scenario] = arguments;
+                const frame = document.createElement('iframe');
+                frame.style.cssText = 'display:block;border:0;width:800px;height:600px';
+                const host = kind === 'textarea' ? '<textarea id="host"></textarea>'
+                    : '<div id="host" contenteditable="true"></div>';
+                frame.srcdoc = '<!doctype html><html style="' + (scenario.html || '') + '"><head><meta charset="utf-8"><link rel="stylesheet" href="' +
+                    document.querySelector('link').href + '"></head><body style="height:1400px;' + scenario.body + '">' +
+                    '<style>#host{position:absolute;box-sizing:border-box;left:' + scenario.x + 'px;top:' + scenario.y +
+                    'px;width:120px;height:40px;font:20px/30px monospace;padding:0;border:0;margin:0;resize:none;overflow:hidden;' +
+                    (scenario.scale ? 'transform:scale(' + scenario.scale + ');transform-origin:top left;' : '') + '}</style>' +
+                    (scenario.localScroll ? '<div style="height:1500px"></div>' : '') + host + '<script src="' + document.querySelector('script[src]').src + '"><\/script></body></html>';
+                document.body.append(frame);
+                return frame;
+            `, [kind, scenario]);
+            await request(base + '/frame', 'POST', { id: frame });
+            try {
+                await waitFor(() => execute('return typeof window.MentionJS'),
+                    value => value === 'function', 'Positioned body fixture did not load');
+                await execute(`
+                    const host = document.getElementById('host');
+                    host.focus({preventScroll:true});
+                    window.scrollTo(0, arguments[0]);
+                    document.body.scrollTop = arguments[1];
+                    window.__instance = new MentionJS(host, { debounceDelay: 0,
+                        searchFunction: async () => [{id:1,name:'Alice'}, {id:2,name:'Bob'}, {id:3,name:'Carol'}] });
+                `, [scenario.scroll || 0, scenario.localScroll || 0]);
+                await sendKeys('@');
+                const geometry = await waitFor(() => execute(`
+                    const list = document.querySelector('.mention-dropdown.active');
+                    if (!list || getComputedStyle(list).opacity !== '1') return null;
+                    const host = document.getElementById('host'), box = host.getBoundingClientRect();
+                    let anchor;
+                    if (host.tagName === 'TEXTAREA') {
+                        // Independent native glyph measurement at the textarea's rendered origin.
+                        const ref = document.createElement('span');
+                        ref.style.cssText = 'position:fixed;left:' + box.left + 'px;top:' + box.top +
+                            'px;font:20px/30px monospace;visibility:hidden;' +
+                            (arguments[0] ? 'transform:scale(' + arguments[0] + ');transform-origin:top left;' : '');
+                        ref.textContent = '@'; document.body.append(ref);
+                        const range = document.createRange(); range.selectNodeContents(ref);
+                        anchor = range.getBoundingClientRect(); ref.remove();
+                    } else anchor = host.querySelector('span.mention.active').getBoundingClientRect();
+                    const rect = list.getBoundingClientRect();
+                    return { left:rect.left, right:rect.right, top:rect.top, bottom:rect.bottom, width:rect.width,
+                        anchorLeft:anchor.left, anchorTop:anchor.top, anchorBottom:anchor.bottom,
+                        viewportWidth:innerWidth, viewportHeight:innerHeight, scroll:scrollY, localScroll:document.body.scrollTop };
+                `, [scenario.scale || '']), Boolean, 'Positioned body dropdown did not become visible');
+                const label = kind + ' ' + scenario.label;
+                const expectedLeft = Math.max(10, Math.min(geometry.anchorLeft, geometry.viewportWidth - 10 - geometry.width));
+                assert(Math.abs(geometry.left - expectedLeft) < 3 &&
+                    Math.abs((scenario.above ? geometry.bottom - geometry.anchorTop : geometry.top - geometry.anchorBottom)) < 3,
+                    'Dropdown escaped its rendered trigger (' + label + '): ' + JSON.stringify(geometry));
+                assert(geometry.left >= 9 && geometry.right <= geometry.viewportWidth - 9 &&
+                    geometry.top >= 9 && geometry.bottom <= geometry.viewportHeight - 9,
+                    'Positioned body dropdown escaped its viewport (' + label + '): ' + JSON.stringify(geometry));
+                assert(!scenario.scroll || geometry.scroll >= scenario.scroll - 1,
+                    'Positioned body fixture did not scroll (' + label + '): ' + JSON.stringify(geometry));
+                assert(!scenario.localScroll || geometry.localScroll >= scenario.localScroll - 1,
+                    'Positioned body fixture did not locally scroll (' + label + '): ' + JSON.stringify(geometry));
+                await sendKeys('\uE007'); // Enter: selection works after repositioning.
+                const committed = await execute("return window.__instance.getMentions()");
+                assert(committed.length === 1 && String(committed[0].id) === '1',
+                    'Positioned body changed mention selection (' + label + ')');
+            } finally {
+                await execute('window.__instance?.destroy()');
+                await request(base + '/frame', 'POST', { id: null });
+                await execute('arguments[0].remove();', [frame]);
+            }
+        }
+    }
+
     // Loading and appending another page changes the height of an existing
     // dropdown. It must remain anchored or flip to the side that now fits.
     await request(base + '/url', 'POST', { url: fixtureUrl });
