@@ -34,6 +34,46 @@ function typeTrigger(host) {
     }));
 }
 
+it.each([
+    ['textarea', 'keyboard'],
+    ['contenteditable', 'keyboard'],
+    ['textarea', 'scroll'],
+    ['contenteditable', 'scroll'],
+])('allows pagination past an empty page in %s through %s', async (mode, input) => {
+    const host = makeHost(mode);
+    const searchFunction = vi.fn(async (_query, page) => page
+        ? { items: [{ id: 1, name: 'Alice' }], nextPageUrl: null }
+        : { items: [], nextPageUrl: '/next' });
+    instance = new MentionJS(host, { debounceDelay: 0, searchFunction });
+    typeTrigger(host);
+    await vi.waitFor(() => {
+        expect(document.querySelector('.mention-dropdown.active .mention-no-results')).not.toBeNull();
+    });
+
+    let event;
+    if (input === 'keyboard') {
+        event = new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true });
+        host.dispatchEvent(event);
+    } else {
+        document.querySelector('.mention-dropdown').dispatchEvent(new Event('scroll'));
+    }
+
+    await vi.waitFor(() => expect(searchFunction).toHaveBeenCalledWith('', '/next'));
+    if (event) expect(event.defaultPrevented).toBe(true);
+    await vi.waitFor(() => {
+        const dropdown = document.querySelector('.mention-dropdown.active');
+        const options = dropdown?.querySelectorAll('[role="option"]');
+        expect(options).toHaveLength(1);
+        expect(options[0].querySelector('.mention-name').textContent).toBe('Alice');
+        expect(options[0].getAttribute('aria-selected')).toBe('true');
+        expect(host.getAttribute('aria-activedescendant')).toBe(options[0].id);
+    });
+
+    host.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    expect(instance.getMentions()).toHaveLength(1);
+    expect(instance.getMentions()[0].name).toBe('Alice');
+});
+
 it('pagination cannot unwrap a provisional IME token before compositionend', async () => {
     const host = makeHost();
     const page = Promise.withResolvers();

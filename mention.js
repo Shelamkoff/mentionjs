@@ -1351,6 +1351,8 @@
                 } else if (e.key === 'Enter' || e.key === 'Escape') {
                     e.preventDefault();
                     this._closeDropdown();
+                } else {
+                    this._handleNavigationKey(e, (data) => this._commitTextareaMention(data));
                 }
                 return;
             }
@@ -1932,7 +1934,13 @@
             const max = this._searchSession.items.length - 1;
 
             if (max < 0) {
-                if (e.key === 'Escape') { e.preventDefault(); this._closeDropdown(); }
+                if (e.key === 'ArrowDown' && this._searchSession.nextPageUrl) {
+                    e.preventDefault();
+                    this._maybeLoadMore();
+                } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    this._closeDropdown();
+                }
                 return;
             }
 
@@ -2847,7 +2855,15 @@
                     return;
                 }
                 if (newItems === SEARCH_FAILED) return;
-                this._ui.appendItems(newItems, prevLen, this._selectedIndex);
+                if (prevLen === 0 && newItems.length > 0) {
+                    // Replace the empty status row with the first selectable page.
+                    this._ui.render(newItems, this._selectedIndex);
+                    if (this._destroyed || this._ui.el !== dropdown || requestId !== this._searchSession.requestId) return;
+                    this._syncActiveDescendant();
+                    this._repositionDropdown();
+                } else {
+                    this._ui.appendItems(newItems, prevLen, this._selectedIndex);
+                }
             } catch (err) {
                 warnSafely('MentionJS: load more failed', err);
             } finally {

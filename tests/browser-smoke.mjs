@@ -234,6 +234,46 @@ try {
     assert(editableCommit.caretText === '\u00A0' && editableCommit.caretOffset === 1,
         'Contenteditable caret was not placed after trailing separator');
 
+    // An empty page with a continuation is not the end of keyboard pagination.
+    for (const id of ['textarea', 'editor']) {
+        await execute(`
+            window.__instance.destroy();
+            const host = document.getElementById(arguments[0]);
+            if (host.tagName === 'TEXTAREA') host.value = '';
+            else host.replaceChildren();
+            host.focus();
+            if (host.tagName === 'TEXTAREA') host.setSelectionRange(0, 0);
+            else window.getSelection().collapse(host, 0);
+            window.__instance = new MentionJS(host, {
+                debounceDelay: 0,
+                searchFunction: async (query, page) => page
+                    ? { items: [{ id: 8, name: 'Page result' }], nextPageUrl: null }
+                    : { items: [], nextPageUrl: '/next' },
+            });
+        `, [id]);
+        await sendKeys('@');
+        await waitFor(
+            () => execute("return !!document.querySelector('.mention-dropdown.active .mention-no-results')"),
+            Boolean, 'Empty initial page did not open'
+        );
+        await sendKeys('\uE015'); // ArrowDown
+        await waitFor(
+            () => execute(`
+                const host = document.getElementById(arguments[0]);
+                const rows = document.querySelectorAll('.mention-dropdown.active [role=option]');
+                return rows.length === 1 &&
+                    rows[0].querySelector('.mention-name')?.textContent === 'Page result' &&
+                    rows[0].id === host.getAttribute('aria-activedescendant') &&
+                    rows[0].getAttribute('aria-selected') === 'true';
+            `, [id]),
+            Boolean, 'Empty-page keyboard pagination did not expose a selectable continuation'
+        );
+        await sendKeys('\uE007'); // Enter
+        const mentions = await execute('return window.__instance.getMentions()');
+        assert(mentions.length === 1 && mentions[0].name === 'Page result',
+            'First non-empty page did not commit its selection in ' + id);
+    }
+
     // 3. Escape must cancel a pending search before its response arrives.
     await execute(`
         window.__instance.destroy();
