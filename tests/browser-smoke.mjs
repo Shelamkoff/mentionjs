@@ -1877,6 +1877,110 @@ try {
     }
 
 
+    // Native typing at the outside caret immediately before punctuation must
+    // not become a native edit of the already committed mention.
+    for (const mode of ['push', 'select']) {
+        for (const [markup, punctuation] of [
+            [',tail', ','], [';tail', ';'], ['!tail', '!'], ['?tail', '?'],
+            ['<em><strong>,tail</strong></em>', ','],
+        ]) {
+            await request(base + '/url', 'POST', { url: fixtureUrl });
+            await execute(`
+                const editor = document.getElementById('editor');
+                const [mode, markup] = arguments;
+                editor.innerHTML = markup;
+                editor.focus();
+                window.getSelection().collapse(editor, 0);
+                window.__instance = new MentionJS(editor, {
+                    debounceDelay: 0,
+                    searchFunction: async () => [{ id: 1, name: 'Alice' }],
+                });
+                if (mode === 'push') window.__instance.push({ id: 1, name: 'Alice' });
+            `, [mode, markup]);
+            if (mode === 'select') {
+                await sendKeys('@a');
+                await waitFor(() => execute(
+                    "return !!document.querySelector('.mention-dropdown.active [data-index=\"0\"]');"
+                ), Boolean, 'Punctuation continuation dropdown did not open');
+                await sendKeys('\uE007');
+            }
+            const before = await execute(`
+                const editor = document.getElementById('editor');
+                const span = editor.querySelector('span.mention');
+                const sel = window.getSelection();
+                // An explicit host-owned editable attribute must survive the native edit.
+                if (editor.textContent.endsWith(';tail')) span.setAttribute('contenteditable', 'true');
+                window.__punctuationMention = span;
+                window.__punctuationSuffix = editor.querySelector('strong');
+                window.__punctuationInput = [];
+                editor.addEventListener('input', event => {
+                    window.__punctuationInput.push({ trusted: event.isTrusted, data: event.data });
+                });
+                return { text: editor.textContent, mention: window.__instance.getMentions(),
+                    caret: !span.contains(sel.anchorNode) && sel.anchorOffset === 0 && sel.isCollapsed,
+                    caretText: sel.anchorNode?.textContent, editable: span.getAttribute('contenteditable') };
+            `);
+            assert(before.caret && before.caretText === punctuation + 'tail' &&
+                before.text === '@Alice' + punctuation + 'tail' &&
+                JSON.stringify(before.mention) === JSON.stringify([{ id: '1', name: 'Alice' }]),
+                'Expected a committed token and an outside punctuation caret: ' + JSON.stringify(before));
+            const state = () => execute(`
+                const editor = document.getElementById('editor');
+                const span = window.__punctuationMention;
+                const suffix = window.__punctuationSuffix;
+                const sel = window.getSelection();
+                return { text: editor.textContent, mentionText: span.textContent,
+                    sameMention: span.isConnected, mention: window.__instance.getMentions(),
+                    formatted: suffix ? suffix.textContent : null, sameFormatting: !suffix || suffix.isConnected,
+                    outside: !span.contains(sel.anchorNode),
+                    editable: span.getAttribute('contenteditable'),
+                    caretText: sel.anchorNode?.textContent, caretOffset: sel.anchorOffset,
+                    noSearch: !document.querySelector('.mention-dropdown.active'),
+                    inputs: window.__punctuationInput.slice() };
+            `);
+            // A late host cancellation must leave the token, punctuation,
+            // caret and all marker text unchanged before a later real edit.
+            if (punctuation === ',') {
+                await execute(`
+                    document.getElementById('editor').addEventListener('beforeinput', event => {
+                        if (event.data === 'X') event.preventDefault();
+                    }, { once: true });
+                `);
+                await sendKeys('X');
+                const canceled = await waitFor(state, value => value.editable === before.editable,
+                    'Canceled punctuation edit did not release its temporary native boundary');
+                assert(canceled.text === before.text && canceled.mentionText === '@Alice' &&
+                    canceled.sameMention && canceled.outside && canceled.noSearch &&
+                    canceled.editable === before.editable && canceled.caretText === before.caretText && canceled.caretOffset === 0 &&
+                    canceled.inputs.length === 0 &&
+                    JSON.stringify(canceled.mention) === JSON.stringify(before.mention),
+                    'Canceled punctuation edit changed the token or left a marker: ' + JSON.stringify(canceled));
+            }
+            await sendKeys('X');
+            const typed = await state();
+            assert(typed.text === '@AliceX' + punctuation + 'tail' && typed.mentionText === '@Alice' &&
+                typed.sameMention && typed.outside && typed.noSearch && typed.sameFormatting && typed.editable === before.editable &&
+                (typed.formatted === null || typed.formatted === 'X' + punctuation + 'tail') &&
+                typed.inputs.some(event => event.trusted && event.data === 'X') &&
+                JSON.stringify(typed.mention) === JSON.stringify(before.mention),
+                'Native outside punctuation edit invalidated a mention: ' + JSON.stringify({ mode, markup, typed }));
+            if (mode === 'push' && punctuation === ',') {
+                await sendKeys('\uE009z\uE000');
+                const undone = await state();
+                await sendKeys('\uE009\uE008z\uE000');
+                const redone = await state();
+                assert(undone.text === before.text && undone.mentionText === '@Alice' && undone.sameMention &&
+                    JSON.stringify(undone.mention) === JSON.stringify(before.mention) &&
+                    redone.text === typed.text && redone.mentionText === '@Alice' && redone.sameMention &&
+                    undone.editable === before.editable && redone.editable === before.editable &&
+                    JSON.stringify(redone.mention) === JSON.stringify(before.mention) &&
+                    (undone.formatted === null || undone.formatted === punctuation + 'tail') &&
+                    (redone.formatted === null || redone.formatted === 'X' + punctuation + 'tail'),
+                    'Native punctuation undo/redo changed saved text or identity: ' + JSON.stringify({ undone, redone }));
+            }
+        }
+    }
+
     // A formatted suffix can start with a line break or another editing
     // boundary. Neither public insertion nor keyboard acceptance may place
     // the caret on the opposite side of that boundary.

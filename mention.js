@@ -1370,7 +1370,12 @@
             this._clearNativeBoundaryMarker();
             const sel = window.getSelection();
             const span = this._getMentionSpan(sel);
-            if (!span || !sel?.isCollapsed) return;
+            if (!sel?.isCollapsed) return;
+            if (!span) {
+                const adjacent = this._adjacentPunctuationMention(sel);
+                if (adjacent) this._lockNativePunctuationBoundary(adjacent);
+                return;
+            }
 
             const text = span.textContent || '';
             const cursor = this._textOffsetInMention(span, sel);
@@ -1418,6 +1423,7 @@
 
             if (this._insertLineBreakBeforeCommittedMention(e, sel)) return;
             if (this._prepareNativeTextBeforeMention(e, sel)) return;
+            if (this._prepareNativeTextAfterMention(e, sel)) return;
 
             if (e.inputType === 'insertText' && e.data === this._opts.trigger) {
                 if (!this._canInsertMentionHere(sel)) return;
@@ -1514,7 +1520,62 @@
                 return false;
             }
 
-            const marker = this._insertNativeBoundaryMarker(next, true);
+            this._armNativeBoundaryCleanup(this._insertNativeBoundaryMarker(next, true));
+            return true;
+        }
+
+        _prepareNativeTextAfterMention(e, sel) {
+            if (!['insertText', 'insertReplacementText'].includes(e.inputType) ||
+                typeof e.data !== 'string' || e.data.length === 0) return false;
+            const adjacent = this._adjacentPunctuationMention(sel);
+            if (!adjacent) return false;
+            const marker = this._lockNativePunctuationBoundary(adjacent);
+            if (this._nativeBoundaryMarker === marker) this._armNativeBoundaryCleanup(marker);
+            return true;
+        }
+
+        _adjacentPunctuationMention(sel) {
+            if (!sel?.rangeCount || !sel.isCollapsed) return null;
+            const range = sel.getRangeAt(0);
+            const text = range.startContainer;
+            if (!this._ownsEditingRange(range) || text.nodeType !== Node.TEXT_NODE || range.startOffset !== 0 ||
+                followingSeparator(text.data) !== 'punctuation') return null;
+
+            // The browser may move an outside caret at an immediately adjacent
+            // punctuation suffix into the preceding committed span. Find only
+            // the actual adjacent token, never across an editing boundary.
+            for (let current = text; current && current !== this._el; current = current.parentNode) {
+                for (let prev = current.previousSibling; prev; prev = prev.previousSibling) {
+                    const edge = this._findEdgeEditableNode(prev, true, true);
+                    if (!edge) continue;
+                    if (!this._isMentionSpan(edge) ||
+                        !edge.hasAttribute('data-mention-id') ||
+                        !edge.hasAttribute('data-mention-name') ||
+                        edge.textContent !== this._opts.trigger + edge.dataset.mentionName ||
+                        this._findAdjacentSeparatorText(edge.nextSibling) !== text ||
+                        explicitEditableState(edge) === false) return null;
+                    return edge;
+                }
+                const parent = current.parentNode;
+                if (!parent || parent === this._el || this._isBlockBoundaryElement(parent) ||
+                    explicitEditableState(parent) === false) break;
+            }
+            return null;
+        }
+
+        _lockNativePunctuationBoundary(span) {
+            // Retire only the preceding token as an editing target during
+            // native insertion/composition. Unlike a text marker before the
+            // caret, this keeps native Undo/Redo offsets intact.
+            // The HTML keyword is case-insensitive; the distinct spelling
+            // lets cleanup preserve ordinary host edits.
+            const marker = { span, originalEditable: span.getAttribute('contenteditable'), timeout: null };
+            this._nativeBoundaryMarker = marker;
+            span.setAttribute('contenteditable', 'FALSE');
+            return marker;
+        }
+
+        _armNativeBoundaryCleanup(marker) {
             // A third-party beforeinput listener can cancel the insertion;
             // clean up even if no native input event follows.
             marker.timeout = setTimeout(() => {
@@ -1522,7 +1583,6 @@
                     this._clearNativeBoundaryMarker();
                 }
             }, 0);
-            return true;
         }
 
         _insertNativeBoundaryMarker(span, before) {
@@ -1540,6 +1600,13 @@
             if (!marker) return;
             this._nativeBoundaryMarker = null;
             clearTimeout(marker.timeout);
+            if ('originalEditable' in marker) {
+                if (marker.span.getAttribute('contenteditable') === 'FALSE') {
+                    if (marker.originalEditable === null) marker.span.removeAttribute('contenteditable');
+                    else marker.span.setAttribute('contenteditable', marker.originalEditable);
+                }
+                return;
+            }
             const adjacent = marker.before ? marker.span.previousSibling : marker.span.nextSibling;
             const node = marker.node.isConnected ? marker.node :
                 adjacent?.nodeType === Node.TEXT_NODE ? adjacent : null;

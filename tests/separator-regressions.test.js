@@ -209,3 +209,112 @@ describe('separator lookup respects editing boundaries', () => {
         expect(instance.getMentions()).toEqual([{ id: '1', name: 'Alice' }]);
     });
 });
+
+describe('temporary native punctuation boundary ownership', () => {
+    const begin = editor => editor.dispatchEvent(new InputEvent('beforeinput', {
+        bubbles: true, cancelable: true, inputType: 'insertText', data: 'X',
+    }));
+
+    it.each([null, 'true', 'plaintext-only'])('restores host editable attribute %s after canceled input', async original => {
+        const { editor, instance } = makeEditor(',tail');
+        instance.push({ id: 1, name: 'Alice' });
+        const mention = editor.querySelector('span.mention');
+        const suffix = mention.nextSibling;
+        if (original !== null) mention.setAttribute('contenteditable', original);
+        editor.addEventListener('beforeinput', event => event.preventDefault(), { once: true });
+        begin(editor);
+        // jsdom models event ownership only; actual browser native insertion
+        // and Undo/Redo are verified by the browser smoke fixture.
+        expect(mention.getAttribute('contenteditable')?.toLowerCase()).toBe('false');
+        await vi.waitFor(() => expect(mention.getAttribute('contenteditable')).toBe(original));
+        expect(editor.textContent).toBe('@Alice,tail');
+        expect(window.getSelection().anchorNode).toBe(suffix);
+        expect(window.getSelection().anchorOffset).toBe(0);
+        expect(instance.getMentions()).toEqual([{ id: '1', name: 'Alice' }]);
+    });
+
+    it('does not overwrite a later host read-only edit while clearing the native boundary', async () => {
+        const { editor, instance } = makeEditor(',tail');
+        instance.push({ id: 1, name: 'Alice' });
+        const mention = editor.querySelector('span.mention');
+        editor.addEventListener('beforeinput', event => {
+            mention.setAttribute('contenteditable', 'false');
+            event.preventDefault();
+        }, { once: true });
+        begin(editor);
+        await new Promise(resolve => setTimeout(resolve, 10));
+        expect(mention.getAttribute('contenteditable')).toBe('false');
+        expect(editor.textContent).toBe('@Alice,tail');
+        expect(instance.getMentions()).toEqual([{ id: '1', name: 'Alice' }]);
+    });
+
+    it.each(['blur', 'compositionstart', 'next beforeinput'])('releases the boundary on %s', operation => {
+        const { editor, instance } = makeEditor(',tail');
+        instance.push({ id: 1, name: 'Alice' });
+        const mention = editor.querySelector('span.mention');
+        begin(editor);
+        expect(mention.getAttribute('contenteditable')?.toLowerCase()).toBe('false');
+        if (operation === 'blur') {
+            const other = document.createElement('button');
+            document.body.appendChild(other);
+            other.focus();
+            expect(document.activeElement).toBe(other);
+        } else if (operation === 'compositionstart') {
+            editor.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+            // The previous insertion is retired, and a new active composition
+            // owns the same isolated punctuation boundary until its end.
+            expect(mention.getAttribute('contenteditable')?.toLowerCase()).toBe('false');
+            editor.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '' }));
+        } else {
+            editor.dispatchEvent(new InputEvent('beforeinput', {
+                bubbles: true, cancelable: true, inputType: 'deleteContentBackward',
+            }));
+        }
+        expect(mention.getAttribute('contenteditable')).toBeNull();
+        expect(editor.textContent).toBe('@Alice,tail');
+        expect(instance.getMentions()).toEqual([{ id: '1', name: 'Alice' }]);
+    });
+
+    it.each(['commit', 'cancel', 'blur', 'destroy'])('keeps composition ownership until %s', async operation => {
+        const { editor, instance } = makeEditor(',tail');
+        instance.push({ id: 1, name: 'Alice' });
+        const mention = editor.querySelector('span.mention');
+        const suffix = mention.nextSibling;
+        editor.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+        expect(mention.getAttribute('contenteditable')?.toLowerCase()).toBe('false');
+        await new Promise(resolve => setTimeout(resolve, 10));
+        expect(mention.getAttribute('contenteditable')?.toLowerCase()).toBe('false');
+        if (operation === 'commit') {
+            suffix.data = '東京,tail';
+            setCaret(suffix, 2);
+            editor.dispatchEvent(new InputEvent('input', {
+                bubbles: true, isComposing: true, inputType: 'insertCompositionText', data: '東京',
+            }));
+            expect(mention.getAttribute('contenteditable')?.toLowerCase()).toBe('false');
+            editor.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '東京' }));
+        } else if (operation === 'cancel') {
+            editor.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '' }));
+        } else if (operation === 'blur') {
+            const other = document.createElement('button');
+            document.body.appendChild(other);
+            other.focus();
+            expect(document.activeElement).toBe(other);
+        } else {
+            instance.destroy();
+        }
+        expect(mention.getAttribute('contenteditable')).toBeNull();
+        expect(editor.textContent).toBe(operation === 'commit' ? '@Alice東京,tail' : '@Alice,tail');
+        if (operation !== 'destroy') expect(instance.getMentions()).toEqual([{ id: '1', name: 'Alice' }]);
+    });
+
+    it('restores the original attribute when disposed before native input', () => {
+        const { editor, instance } = makeEditor(',tail');
+        instance.push({ id: 1, name: 'Alice' });
+        const mention = editor.querySelector('span.mention');
+        begin(editor);
+        expect(mention.getAttribute('contenteditable')?.toLowerCase()).toBe('false');
+        instance.destroy();
+        expect(mention.getAttribute('contenteditable')).toBeNull();
+        expect(editor.textContent).toBe('@Alice,tail');
+    });
+});
