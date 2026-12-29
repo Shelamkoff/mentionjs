@@ -1485,6 +1485,103 @@ try {
         'Canceled textarea edit invalidated a preserved mention: ' + JSON.stringify(cancelledTextarea));
 
 
+    // A later host listener can cancel native edits made inside a saved
+    // mention. Beforeinput alone must not change its ID or start a search.
+    for (const [start, end, key, edited, query] of [
+        [2, 2, 'x', '@Axlice', 'Axlice'],
+        [2, 4, 'x', '@Axce', 'Axce'],
+        [2, 4, '\uE003', '@Ace', 'Ace'],
+        [2, 3, 'l', '@Alice', 'Alice'],
+    ]) {
+        for (const cancel of [true, false]) {
+            await request(base + '/url', 'POST', { url: fixtureUrl });
+            await execute(`
+                const [start, end, cancel] = arguments;
+                const editor = document.getElementById('editor');
+                editor.focus();
+                window.__queries = [];
+                window.__editEvents = { before: 0, input: 0 };
+                window.__instance = new MentionJS(editor, {
+                    debounceDelay: 0,
+                    searchFunction: async query => {
+                        window.__queries.push(query);
+                        return [{ id: 2, name: 'Result' }];
+                    },
+                });
+                window.__instance.push({ id: 42, name: 'Alice' });
+                const span = editor.querySelector('span.mention');
+                const selection = window.getSelection();
+                selection.setBaseAndExtent(span.firstChild, start, span.firstChild, end);
+                editor.addEventListener('beforeinput', event => {
+                    window.__editEvents.before++;
+                    if (cancel) event.preventDefault();
+                    window.__editEvents.cancelled = event.defaultPrevented;
+                }, { once: true });
+                editor.addEventListener('input', () => window.__editEvents.input++, { once: true });
+            `, [start, end, cancel]);
+            await sendKeys(key);
+            const inspect = () => execute(`
+                const editor = document.getElementById('editor');
+                return {
+                    text: editor.textContent.trim(),
+                    mentions: window.__instance.getMentions(),
+                    queries: window.__queries,
+                    events: window.__editEvents,
+                    active: !!editor.querySelector('span.mention.active'),
+                };
+            `);
+            const initial = await inspect();
+            // Some engines may treat an identical replacement as a native
+            // no-op. No input event means no committed edit to invalidate.
+            const identicalNoOp = !cancel && edited === '@Alice' && initial.events.input === 0;
+            const unchanged = cancel || identicalNoOp;
+            const result = unchanged ? initial : await waitFor(inspect,
+                result => result.queries.includes(query), 'Native mention edit was not reconciled');
+            assert(result.events.before === 1 && result.events.input === (unchanged ? 0 : 1) &&
+                result.events.cancelled === cancel && result.text === (unchanged ? '@Alice' : edited) &&
+                (unchanged ? result.mentions.length === 1 && result.mentions[0].id === '42' &&
+                    result.queries.length === 0 && !result.active :
+                    result.mentions.length === 0 && result.queries.length === 1 && result.queries[0] === query),
+                'Native mention edit ownership: ' + JSON.stringify({ start, end, key, cancel, result }));
+        }
+    }
+
+    // A later listener may also redirect rather than cancel native input.
+    // Engines can retain the original range or follow the new selection.
+    for (const selected of [false, true]) {
+        await request(base + '/url', 'POST', { url: fixtureUrl });
+        await execute(`
+            const selected = arguments[0];
+            const editor = document.getElementById('editor');
+            editor.textContent = 'prefix ';
+            editor.focus();
+            const prefix = editor.firstChild;
+            const selection = window.getSelection();
+            selection.collapse(prefix, prefix.length);
+            window.__queries = [];
+            window.__instance = new MentionJS(editor, {
+                debounceDelay: 0,
+                searchFunction: async query => {
+                    window.__queries.push(query);
+                    return [{ id: 2, name: 'Result' }];
+                },
+            });
+            window.__instance.push({ id: 42, name: 'Alice' });
+            const span = editor.querySelector('span.mention');
+            selection.setBaseAndExtent(span.firstChild, 2, span.firstChild, selected ? 4 : 2);
+            editor.addEventListener('beforeinput', () => selection.collapse(prefix, 2), { once: true });
+        `, [selected]);
+        await sendKeys('x');
+        const result = await execute(`
+            const editor = document.getElementById('editor');
+            return { text: editor.textContent.trim(), mentions: window.__instance.getMentions(), queries: window.__queries };
+        `);
+        assert(result.text === 'prxefix @Alice' ?
+            result.mentions.length === 1 && result.mentions[0].id === '42' && result.queries.length === 0 :
+            result.text === (selected ? 'prefix @Axce' : 'prefix @Axlice') && result.mentions.length === 0,
+            'Redirected native mention edit: ' + JSON.stringify({ selected, result }));
+    }
+
     // Browser-level regression: a composing Enter must not select a mention.
     for (const kind of ['textarea', 'editor']) {
         await request(base + '/url', 'POST', { url: fixtureUrl });

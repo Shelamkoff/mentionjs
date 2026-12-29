@@ -276,7 +276,7 @@ Import `mention.css` for default styles. All classes are customizable:
 
 When application code assigns `textarea.value`, `getMentions()` and `push()` reconcile the saved ranges. If identical text makes the original mention ambiguous, the library drops that ID.
 
-Contenteditable mentions are spans with `data-mention-id` and `data-mention-name`. Editing the text inside a saved mention invalidates its ID. Typing next to a mention, including through an IME, preserves the ID. In both modes, inserting before `,;!?` preserves the existing punctuation spacing.
+Contenteditable mentions are spans with `data-mention-id` and `data-mention-name`. Editing the text inside a saved mention invalidates its ID. A canceled browser-managed `beforeinput` does not discard the ID or start a search. Typing next to a mention, including through an IME, preserves the ID. In both modes, inserting before `,;!?` preserves the existing punctuation spacing.
 
 ## Browser support
 

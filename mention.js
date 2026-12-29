@@ -995,6 +995,7 @@
             this._mentionCounter = 0;
             this._syntheticInput = null;
             this._nativeTriggerPending = false;
+            this._nativeMentionEdit = null;
             this._nativeBoundaryMarker = null;
             this._dismissedTextareaStart = null;
             this._isComposing = false;
@@ -1365,6 +1366,7 @@
         }
 
         _onContentEditableCompositionStart() {
+            this._takeNativeMentionEdit();
             this._clearNativeBoundaryMarker();
             const sel = window.getSelection();
             const span = this._getMentionSpan(sel);
@@ -1396,6 +1398,7 @@
         }
 
         async _onBeforeInput(e) {
+            this._takeNativeMentionEdit();
             if (e.defaultPrevented || this._isComposing || e.isComposing) return;
             this._clearNativeBoundaryMarker();
             this._nativeTriggerPending = false;
@@ -1546,8 +1549,31 @@
             if (node.textContent.length === 0) node.remove();
         }
 
+        _captureNativeMentionEdit(span, event, selected = false) {
+            // Native beforeinput describes intent, not a committed edit. A
+            // later host listener can cancel it. A selected replacement may
+            // have identical visible text, so retain its span until input.
+            const edit = {
+                span, event, text: span.textContent,
+                editorText: selected ? this._el.textContent : null,
+                timeout: null,
+            };
+            this._nativeMentionEdit = edit;
+            edit.timeout = setTimeout(() => {
+                if (this._nativeMentionEdit === edit) this._nativeMentionEdit = null;
+            }, 0);
+        }
+
+        _takeNativeMentionEdit() {
+            const edit = this._nativeMentionEdit;
+            this._nativeMentionEdit = null;
+            if (edit) clearTimeout(edit.timeout);
+            return edit;
+        }
+
         async _onContentEditableInput(e) {
             if (e === this._syntheticInput) return;
+            const edit = this._takeNativeMentionEdit();
             // Provisional IME text may contain separators absent from the
             // finalized value. Replacing the token now cancels the IME range.
             if (this._isComposing || e.isComposing) {
@@ -1561,6 +1587,23 @@
             this._nativeTriggerPending = false;
             const sel = window.getSelection();
             const span = this._getMentionSpan(sel);
+
+            if (edit && !edit.event.defaultPrevented &&
+                (!e.inputType || e.inputType === edit.event.inputType) &&
+                this._inDOM(edit.span) && this._ownsEditingNode(edit.span)) {
+                // A host can redirect the native edit after beforeinput. If
+                // the saved mention is unchanged but other text changed, the
+                // previous selection is not proof of an overwritten mention.
+                const changed = edit.span.textContent !== edit.text;
+                const identicalReplacement = edit.editorText !== null &&
+                    sel?.isCollapsed && span === edit.span &&
+                    this._el.textContent === edit.editorText;
+                if (changed || identicalReplacement) {
+                    this._invalidateMentionMetadata(edit.span);
+                    edit.span.classList.add('active');
+                    this._mentionSpan = edit.span;
+                }
+            }
 
             if (!span) {
                 if (pendingNativeTrigger) {
@@ -1640,9 +1683,7 @@
                 );
 
             if (browserManagedSelectionEdit) {
-                this._invalidateMentionMetadata(span);
-                if (!isActive) span.classList.add('active');
-                this._mentionSpan = span;
+                this._captureNativeMentionEdit(span, e, true);
                 return;
             }
 
@@ -1869,16 +1910,9 @@
             }
 
             if (e.inputType === 'insertText' && e.data) {
-                const insertAt = cursorInText ?? spanText.length;
-                const newText = spanText.substring(0, insertAt) + e.data + spanText.substring(insertAt);
-
-                this._invalidateMentionMetadata(span);
-                if (!isActive) span.classList.add('active');
-                this._mentionSpan = span;
-
-                // Browser mutation is not prevented here. The following native input
-                // event reconciles the real DOM and supersedes this predicted query.
-                await this._searchForToken(newText.substring(this._opts.trigger.length), { span });
+                // Let input reconcile the actual native mutation. Do not
+                // invalidate metadata or search for a predicted edit.
+                this._captureNativeMentionEdit(span, e);
             }
         }
 
@@ -2663,6 +2697,7 @@
         }
 
         _resetDropdown(preserveSelection = true) {
+            this._takeNativeMentionEdit();
             this._nativeTriggerPending = false;
             this._setExpanded(false);
 
@@ -2946,6 +2981,7 @@
 
             // Reading an accessor may hand the host to another instance.
             if (this._destroyed) return;
+            this._takeNativeMentionEdit();
             if (this._ui.el || this._mentionStart !== null || this._mentionSpan) {
                 this._closeDropdown();
                 // Cancelling search can synchronously hand the host to another instance.

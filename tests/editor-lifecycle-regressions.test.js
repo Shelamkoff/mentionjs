@@ -131,6 +131,126 @@ describe('host-canceled editing events', () => {
         expect(searchFunction).not.toHaveBeenCalled();
     });
 
+    it.each([
+        ['insertText', 'x', 2, 2, '@Axlice', 'Axlice'],
+        ['insertText', 'x', 2, 4, '@Axce', 'Axce'],
+        ['deleteContentBackward', null, 2, 4, '@Ace', 'Ace'],
+        ['insertText', 'l', 2, 3, '@Alice', 'Alice'],
+    ])('preserves a canceled native %s inside a committed mention, then handles the real edit', async (inputType, data, start, end, edited, query) => {
+        const editor = makeHost();
+        const searchFunction = vi.fn().mockResolvedValue([{ id: 2, name: 'Result' }]);
+        instance = new MentionJS(editor, { debounceDelay: 0, searchFunction });
+        instance.push({ id: 1, name: 'Alice' });
+        const span = editor.querySelector('span.mention');
+        const text = span.firstChild;
+        const selection = window.getSelection();
+        const range = document.createRange();
+        range.setStart(text, start);
+        range.setEnd(text, end);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        const before = () => editor.dispatchEvent(new InputEvent('beforeinput', {
+            bubbles: true, cancelable: true, inputType, data,
+        }));
+        editor.addEventListener('beforeinput', event => event.preventDefault(), { once: true });
+        expect(before()).toBe(false);
+        expect(span.textContent).toBe('@Alice');
+        expect(instance.getMentions()).toEqual([{ id: '1', name: 'Alice' }]);
+        expect(span.classList.contains('active')).toBe(false);
+        expect(searchFunction).not.toHaveBeenCalled();
+        expect(selection.anchorNode).toBe(text);
+        expect(selection.anchorOffset).toBe(start);
+        expect(selection.focusOffset).toBe(end);
+
+        // A later input that did not follow an accepted beforeinput must
+        // not treat the canceled edit as a committed replacement.
+        editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType, data }));
+        expect(instance.getMentions()).toEqual([{ id: '1', name: 'Alice' }]);
+        expect(searchFunction).not.toHaveBeenCalled();
+
+        expect(before()).toBe(true);
+        // An observer reading metadata before the actual input still sees
+        // the committed mention, even for an identical selected replacement.
+        expect(instance.getMentions()).toEqual([{ id: '1', name: 'Alice' }]);
+        expect(searchFunction).not.toHaveBeenCalled();
+        text.data = edited;
+        selection.collapse(text, Math.min(start + (data?.length ?? 0), edited.length));
+        editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType, data }));
+        expect(instance.getMentions()).toEqual([]);
+        await vi.waitFor(() => expect(searchFunction).toHaveBeenCalledExactlyOnceWith(query, null));
+    });
+
+    it.each([false, true])('preserves an unchanged mention when a later host listener redirects native input (selected=%s)', selected => {
+        const editor = makeHost();
+        editor.textContent = 'prefix ';
+        const prefix = editor.firstChild;
+        const selection = window.getSelection();
+        selection.collapse(prefix, prefix.length);
+        const searchFunction = vi.fn().mockResolvedValue([]);
+        instance = new MentionJS(editor, { debounceDelay: 0, searchFunction });
+        instance.push({ id: 1, name: 'Alice' });
+        const span = editor.querySelector('span.mention');
+        selection.setBaseAndExtent(span.firstChild, 2, span.firstChild, selected ? 4 : 2);
+        editor.addEventListener('beforeinput', () => selection.collapse(prefix, 2), { once: true });
+        editor.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: 'x' }));
+        prefix.insertData(2, 'x');
+        // Native Chromium can restore its earlier caret even though the
+        // actual mutation followed the later listener's plain-text range.
+        selection.collapse(span.firstChild, 2);
+        editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'x' }));
+        expect(prefix.textContent).toBe('prxefix ');
+        expect(span.textContent).toBe('@Alice');
+        expect(instance.getMentions()).toEqual([{ id: '1', name: 'Alice' }]);
+        expect(searchFunction).not.toHaveBeenCalled();
+    });
+
+    it('reconciles an input-only native change to the actual mention text', async () => {
+        const editor = makeHost();
+        const searchFunction = vi.fn().mockResolvedValue([{ id: 2, name: 'Result' }]);
+        instance = new MentionJS(editor, { debounceDelay: 0, searchFunction });
+        instance.push({ id: 1, name: 'Alice' });
+        const span = editor.querySelector('span.mention');
+        span.firstChild.insertData(2, 'x');
+        window.getSelection().collapse(span.firstChild, 3);
+        editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'x' }));
+        expect(instance.getMentions()).toEqual([]);
+        await vi.waitFor(() => expect(searchFunction).toHaveBeenCalledExactlyOnceWith('Axlice', null));
+    });
+
+    it.each(['blur', 'clear', 'push', 'destroy', 'next-beforeinput', 'unrelated-input', 'expired'])('retires uncommitted native selection intent on %s', async operation => {
+        const editor = makeHost();
+        const searchFunction = vi.fn().mockResolvedValue([]);
+        instance = new MentionJS(editor, { debounceDelay: 0, searchFunction });
+        instance.push({ id: 1, name: 'Alice' });
+        const span = editor.querySelector('span.mention');
+        const selection = window.getSelection();
+        selection.setBaseAndExtent(span.firstChild, 2, span.firstChild, 3);
+        const before = () => editor.dispatchEvent(new InputEvent('beforeinput', {
+            bubbles: true, cancelable: true, inputType: 'insertText', data: 'l',
+        }));
+        expect(before()).toBe(true); // No browser input follows this intent.
+        expect(instance.getMentions()).toEqual([{ id: '1', name: 'Alice' }]);
+        if (operation === 'blur') {
+            const other = document.createElement('button');document.body.append(other);other.focus();editor.focus();
+        } else if (operation === 'clear') {
+            instance.clear();instance.push({ id: 2, name: 'Bob' });
+        } else if (operation === 'push') {
+            selection.collapse(editor, editor.childNodes.length);instance.push({ id: 2, name: 'Bob' });
+        } else if (operation === 'destroy') {
+            instance.destroy();instance = new MentionJS(editor, { debounceDelay: 0, searchFunction });
+        } else if (operation === 'next-beforeinput') {
+            selection.collapse(editor, editor.childNodes.length);
+            editor.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: 'y' }));
+        } else if (operation === 'expired') {
+            await new Promise(resolve => setTimeout(resolve, 0));
+        }
+        const target = editor.querySelector('span.mention');
+        selection.collapse(target.firstChild, 3);
+        editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: operation === 'unrelated-input' ? 'insertReplacementText' : 'insertText', data: 'l' }));
+        expect(instance.getMentions()).toEqual(operation === 'clear' ? [{ id: '2', name: 'Bob' }] : operation === 'push' ? [{ id: '1', name: 'Alice' }, { id: '2', name: 'Bob' }] : [{ id: '1', name: 'Alice' }]);
+        expect(searchFunction).not.toHaveBeenCalled();
+    });
+
     it.each(['textarea', 'contenteditable'])('leaves the selection open after a canceled Enter in %s', async (mode) => {
         const host = makeHost(mode);
         host.addEventListener('keydown', (event) => event.preventDefault());
