@@ -3362,6 +3362,107 @@ try {
         }
     }
 
+    // A native edit next to a saved mention must not reactivate its old
+    // trigger or cause Enter to overwrite following ordinary text.
+    for (const [mode, spaces, punctuation] of [
+        ['push', true, false], ['select', true, false], ['push', false, false],
+        ['push', false, true], ['push', true, true], ['rich', true, false],
+    ]) {
+        await execute(`
+            const [mode, spaces, punctuation] = arguments;
+            const host = document.createElement(mode === 'rich' ? 'div' : 'textarea');
+            if (mode === 'rich') host.contentEditable = 'true';
+            else if (punctuation) host.value = ', tail';
+            document.body.append(host); host.focus();
+            if (mode !== 'rich') host.setSelectionRange(0, 0);
+            const state = window.__committedQuery = { host, calls: [], selected: [], trusted: [] };
+            const instance = state.instance = new MentionJS(host, {
+                allowSpacesInQuery: spaces, debounceDelay: 0,
+                searchFunction: async query => {
+                    state.calls.push(query);
+                    return [query === '' ? { id: 'saved', name: 'Alice' } : { id: 'new', name: 'New Person' }];
+                },
+                onMentionSelect: value => state.selected.push(value),
+            });
+            host.addEventListener('keydown', event => { if (event.isTrusted && event.key === 'Enter') state.trusted.push(event.defaultPrevented); });
+            if (mode !== 'select') instance.push({ id: 'saved', name: 'Alice' });
+        `, [mode, spaces, punctuation]);
+        try {
+            if (mode === 'select') {
+                await sendKeys('@');
+                await waitFor(() => execute('return !!document.querySelector(".mention-dropdown.active [data-index]")'),
+                    Boolean, 'Committed-query fixture did not open initial suggestion');
+                await sendKeys('\uE007');
+            }
+            await execute('window.__committedQuery.calls.length = 0; window.__committedQuery.selected.length = 0; window.__committedQuery.trusted.length = 0;');
+            await sendKeys(punctuation ? 'x' : 'hello');
+            await sleep(100);
+            const before = await execute(`
+                const s = window.__committedQuery, { host } = s;
+                return { text: host.value ?? host.textContent, records: s.instance.getMentions(),
+                    calls: s.calls.slice(), open: !!document.querySelector('.mention-dropdown.active') };
+            `);
+            const oldRecord = mode === 'rich' ? { id: 'saved', name: 'Alice' } : { id: 'saved', name: 'Alice', start: 0, end: 6 };
+            assert(before.calls.length === 0 && !before.open && isDeepStrictEqual(before.records, [oldRecord]) &&
+                before.text.replace(/\u00A0/g, ' ') === (punctuation ? '@Alicex, tail' : '@Alice hello'),
+                'A committed trigger restarted search: ' + JSON.stringify({ mode, spaces, punctuation, before }));
+            await sendKeys('\uE007');
+            const after = await execute(`
+                const s = window.__committedQuery, { host } = s;
+                return { text: host.value ?? host.textContent, records: s.instance.getMentions(),
+                    calls: s.calls.slice(), selected: s.selected.slice(), trusted: s.trusted.slice() };
+            `);
+            assert(after.calls.length === 0 && after.selected.length === 0 &&
+                isDeepStrictEqual(after.records, [oldRecord]) &&
+                isDeepStrictEqual(after.trusted, [false]) &&
+                (mode === 'rich' ? after.text.replace(/\u00A0/g, ' ').startsWith('@Alice hello') :
+                    after.text === (punctuation ? '@Alicex\n, tail' : '@Alice hello\n')),
+                'Native Enter was consumed by a saved trigger: ' + JSON.stringify({ mode, spaces, punctuation, after }));
+        } finally {
+            await execute(`
+                const s = window.__committedQuery; s.instance.destroy(); s.host.remove();
+                delete window.__committedQuery;
+            `);
+        }
+    }
+
+    // Only the still-committed trigger is excluded. Both actual interior
+    // mutation and a separate explicit trigger retain ordinary selection.
+    for (const interior of [false, true]) {
+        await execute(`
+            const host = document.createElement('textarea'); document.body.append(host); host.focus();
+            const state = window.__committedQuery = { host, calls: [] };
+            state.instance = new MentionJS(host, {
+                allowSpacesInQuery: true, debounceDelay: 0,
+                searchFunction: async query => {
+                    state.calls.push(query);
+                    return [{ id: 'new', name: 'New Person' }];
+                },
+            });
+            state.instance.push({ id: 'saved', name: 'Alice' });
+            if (arguments[0]) host.setSelectionRange(3, 3);
+        `, [interior]);
+        try {
+            await sendKeys(interior ? 'x' : '@N');
+            await waitFor(() => execute('return !!document.querySelector(".mention-dropdown.active [data-index]")'),
+                Boolean, 'Eligible mention query did not open after edit/new trigger');
+            await sendKeys('\uE007');
+            const accepted = await execute(`
+                const s = window.__committedQuery;
+                return { calls: s.calls, records: s.instance.getMentions() };
+            `);
+            const expected = interior ? [{ id: 'new', name: 'New Person', start: 0, end: 11 }] :
+                [{ id: 'saved', name: 'Alice', start: 0, end: 6 }, { id: 'new', name: 'New Person', start: 7, end: 18 }];
+            assert(accepted.calls.at(-1) === (interior ? 'Alx' : 'N') && isDeepStrictEqual(accepted.records, expected),
+                'Valid query lost after committed-trigger guard: ' + JSON.stringify({ interior, accepted }));
+        } finally {
+            await execute(`
+                const s = window.__committedQuery; s.instance.destroy(); s.host.remove();
+                delete window.__committedQuery;
+            `);
+        }
+    }
+
     await execute('window.__browserSmokePassed = true; return true;');
     console.log(`MentionJS ${BROWSER} ${BUNDLE} smoke tests passed`);
 } catch (error) {

@@ -922,6 +922,10 @@
             this._edit = null;
         }
 
+        containsTrigger(start) {
+            return this._mentions.some(mention => start >= mention.start && start < mention.end);
+        }
+
         getMentions() {
             return this._mentions.map(({ id, name, start, end }) => ({ id, name, start, end }));
         }
@@ -2862,6 +2866,13 @@
 
             if (triggerIdx === -1) return null;
             if (triggerIdx > 0 && !/\s/.test(text[triggerIdx - 1])) return null;
+
+            // A saved mention keeps its original trigger and may even
+            // contain another trigger in its display name. It is not a
+            // new query just because the user types beside it. Reconcile
+            // externally assigned textarea values before checking identity.
+            this._textareaMentions.sync(this._el);
+            if (this._textareaMentions.containsTrigger(triggerIdx)) return null;
 
             const triggerEnd = triggerIdx + this._opts.trigger.length;
             const query = before.substring(triggerEnd);

@@ -148,6 +148,8 @@ Empty-string queries (`query === ''`) are executed immediately (no debounce) to 
 
 During textarea editing, Escape dismisses the original trigger while edits preserve it. Removing or replacing that trigger allows a new eligible search.
 
+Typing after a committed textarea mention does not reopen a search from its saved trigger, even with multi-word queries enabled. Editing within the mention invalidates its saved range and can start a new eligible query; a new trigger after the mention works normally.
+
 Contenteditable searches accept spaces by default. Textarea searches end at whitespace. Set `allowSpacesInQuery` to override either default. The rich editor sends non-breaking spaces as ordinary spaces. Line breaks and tabs end the query.
 
 `context.signal` is aborted when an in-flight request is superseded, the dropdown closes, or the instance is destroyed. Declare all three callback parameters or enable `provideSearchContext` to receive the signal with default or rest parameters.
