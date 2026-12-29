@@ -2189,6 +2189,12 @@
         }
 
         _reconcileCommittedContentEditableMentions() {
+            // A host input or selection callback can release this instance
+            // and install another with a different trigger. The retired
+            // instance must never interpret the replacement's saved IDs.
+            const ownsHost = () => !this._destroyed && activeInstances.get(this._el) === this;
+            if (!ownsHost()) return;
+
             const selection = window.getSelection();
             const committed = Array.from(
                 this._el.querySelectorAll(
@@ -2197,7 +2203,7 @@
             );
 
             committed.forEach((span) => {
-                if (!this._ownsEditingNode(span.parentElement, { includeReadOnly: true })) return;
+                if (!ownsHost() || !this._ownsEditingNode(span.parentElement, { includeReadOnly: true })) return;
                 const expected = this._opts.trigger + span.dataset.mentionName;
                 if (span.textContent === expected) return;
 

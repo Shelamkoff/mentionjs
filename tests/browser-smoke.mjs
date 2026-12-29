@@ -2651,6 +2651,90 @@ try {
         }
     }
 
+    // A native selection or programmatic input callback may replace the
+    // instance on the same host. Retired cleanup must not reconcile the
+    // replacement's tokens; live callbacks still invalidate edited tokens.
+    for (const replacementTrigger of ['#', '@', null]) {
+        for (const phase of ['selection-callback', 'selection-input', 'programmatic-input']) {
+            await execute(`
+                window.__instance?.destroy();
+                const editor = document.getElementById('editor');
+                editor.replaceChildren();
+                editor.focus();
+                window.getSelection().collapse(editor, 0);
+                const replacementTrigger = arguments[0], phase = arguments[1];
+                const state = window.__retiredEditor = { editor, inputs: 0, selections: [], replacement: null };
+                const edit = () => {
+                    if (replacementTrigger === null) {
+                        editor.querySelector('[data-mention-id="1"]').textContent = '@Edited';
+                        return;
+                    }
+                    if (state.replacement) return;
+                    state.old.destroy();
+                    editor.replaceChildren();
+                    state.replacement = new MentionJS(editor, { trigger: replacementTrigger });
+                    state.replacement.push({ id: 2, name: 'Bob' });
+                    state.span = editor.querySelector('span.mention');
+                    state.before = state.replacement.getMentions();
+                };
+                state.inputListener = () => {
+                    if (!editor.querySelector('[data-mention-id="1"]')) return;
+                    state.inputs++;
+                    if (phase !== 'selection-callback') edit();
+                };
+                state.old = window.__instance = new MentionJS(editor, {
+                    debounceDelay: 0,
+                    searchFunction: async () => [{ id: 1, name: 'Alice' }],
+                    emitInputOnProgrammaticChange: phase === 'programmatic-input',
+                    onMentionSelect(data) {
+                        state.selections.push(data);
+                        if (phase === 'selection-callback') edit();
+                    },
+                });
+                editor.addEventListener('input', state.inputListener);
+                if (phase === 'programmatic-input') state.old.push({ id: 1, name: 'Alice' });
+            `, [replacementTrigger, phase]);
+            try {
+                if (phase !== 'programmatic-input') {
+                    await sendKeys('@');
+                    await waitFor(() => execute('return document.querySelector(".mention-dropdown.active [role=option]")?.textContent'),
+                        value => value?.includes('Alice'), 'Retired editor fixture did not open a suggestion');
+                    await sendKeys('\uE007');
+                }
+                const result = await execute(`
+                    const s = window.__retiredEditor;
+                    return { inputs: s.inputs, selections: s.selections, before: s.before,
+                        mentions: (s.replacement || s.old).getMentions(),
+                        sameSpan: !!s.span && s.editor.querySelector('span.mention') === s.span,
+                        spanText: s.editor.querySelector('span.mention')?.textContent ?? null,
+                        text: s.editor.textContent };
+                `);
+                const label = String(replacementTrigger) + ' ' + phase;
+                assert(result.inputs === 1, 'Committed input count changed (' + label + '): ' + JSON.stringify(result));
+                assert(JSON.stringify(result.selections) === JSON.stringify(phase === 'programmatic-input' ? [] : [{ id: 1, name: 'Alice' }]),
+                    'Selection callback delivery changed (' + label + '): ' + JSON.stringify(result));
+                if (replacementTrigger === null) {
+                    assert(result.mentions.length === 0 && result.spanText === null && result.text === '@Edited\u00A0',
+                        'Live editor failed to reconcile an edited mention (' + label + '): ' + JSON.stringify(result));
+                } else {
+                    const expected = JSON.stringify([{ id: '2', name: 'Bob' }]);
+                    assert(JSON.stringify(result.before) === expected && JSON.stringify(result.mentions) === expected &&
+                        result.sameSpan && result.spanText === replacementTrigger + 'Bob',
+                        'Retired editor corrupted a replacement token (' + label + '): ' + JSON.stringify(result));
+                }
+            } finally {
+                await execute(`
+                    const s = window.__retiredEditor;
+                    s.editor.removeEventListener('input', s.inputListener);
+                    s.replacement?.destroy();
+                    s.old.destroy();
+                    window.__instance = null;
+                    delete window.__retiredEditor;
+                `);
+            }
+        }
+    }
+
     await execute('window.__browserSmokePassed = true; return true;');
     console.log(`MentionJS ${BROWSER} ${BUNDLE} smoke tests passed`);
 } catch (error) {

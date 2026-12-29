@@ -1098,3 +1098,73 @@ it('does not fetch an obsolete page when its position frame starts a newer query
         vi.unstubAllGlobals();
     }
 });
+
+for (const replacementTrigger of ['#', '@']) {
+    it.each(['selection-callback', 'selection-input', 'programmatic-input'])(
+        `does not reconcile ${replacementTrigger} tokens owned by a replacement during %s`, async (phase) => {
+            const editor = makeHost();
+            let old, replacement, before, replacementSpan, committedInputs = 0;
+            const replace = () => {
+                if (replacement) return;
+                old.destroy();
+                editor.replaceChildren();
+                replacement = instance = new MentionJS(editor, { trigger: replacementTrigger });
+                replacement.push({ id: 2, name: 'Bob' });
+                replacementSpan = editor.querySelector('span.mention');
+                before = replacement.getMentions();
+            };
+            const selected = vi.fn(() => {
+                if (phase === 'selection-callback') replace();
+            });
+            old = instance = new MentionJS(editor, {
+                searchFunction: async () => [{ id: 1, name: 'Alice' }],
+                onMentionSelect: selected,
+                emitInputOnProgrammaticChange: phase === 'programmatic-input',
+            });
+            editor.addEventListener('input', () => {
+                if (!editor.querySelector('[data-mention-id="1"]')) return;
+                committedInputs++;
+                if (phase !== 'selection-callback') replace();
+            });
+            if (phase === 'programmatic-input') {
+                old.push({ id: 1, name: 'Alice' });
+            } else {
+                typeTrigger(editor);
+                await vi.waitFor(() => expect(document.querySelector('[role="option"]')).not.toBeNull());
+                editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+            }
+            expect(before).toEqual([{ id: '2', name: 'Bob' }]);
+            expect(replacement.getMentions()).toEqual(before);
+            expect(editor.querySelector('span.mention')).toBe(replacementSpan);
+            expect(replacementSpan.textContent).toBe(replacementTrigger + 'Bob');
+            expect(committedInputs).toBe(1);
+            if (phase === 'programmatic-input') expect(selected).not.toHaveBeenCalled();
+            else expect(selected).toHaveBeenCalledExactlyOnceWith({ id: 1, name: 'Alice' });
+        }
+    );
+}
+
+it.each(['selection-callback', 'selection-input', 'programmatic-input'])(
+    'still reconciles a committed token edited by the live instance during %s', async (phase) => {
+        const editor = makeHost();
+        const edit = () => { editor.querySelector('[data-mention-id="1"]').textContent = '@Edited'; };
+        const selected = vi.fn(() => { if (phase === 'selection-callback') edit(); });
+        instance = new MentionJS(editor, {
+            searchFunction: async () => [{ id: 1, name: 'Alice' }],
+            onMentionSelect: selected,
+            emitInputOnProgrammaticChange: phase === 'programmatic-input',
+        });
+        editor.addEventListener('input', () => {
+            if (phase !== 'selection-callback' && editor.querySelector('[data-mention-id="1"]')) edit();
+        });
+        if (phase === 'programmatic-input') instance.push({ id: 1, name: 'Alice' });
+        else {
+            typeTrigger(editor);
+            await vi.waitFor(() => expect(document.querySelector('[role="option"]')).not.toBeNull());
+            editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        }
+        expect(instance.getMentions()).toEqual([]);
+        expect(editor.querySelector('span.mention')).toBeNull();
+        expect(editor.textContent).toBe('@Edited\u00A0');
+    }
+);
