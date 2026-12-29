@@ -1227,6 +1227,18 @@
                 if (data) this._commitMention(data);
             };
             this._h.ddScroll = () => this._onDropdownScroll();
+            this._h.ddWheel = (e) => {
+                if (e.defaultPrevented || isHostShortcut(e) || e.shiftKey ||
+                    !(e.deltaY > Math.abs(e.deltaX))) return;
+                const list = this._ui.el;
+                if (!list || list !== e.currentTarget || !list.classList.contains('active')) return;
+                // A short (or empty) page can advertise a continuation
+                // without being scrollable enough to emit a scroll event.
+                // Honor an explicit downward wheel without trapping the host.
+                if (list.clientHeight > 0 && list.scrollHeight <= list.clientHeight) {
+                    this._onDropdownScroll();
+                }
+            };
             this._h.ddMousedown = (e) => e.preventDefault();
             this._h.ddMousemove = (e) => {
                 const item = e.target.closest('.mention-item[data-index]');
@@ -1242,6 +1254,7 @@
 
             this._ui.el.addEventListener('click', this._h.ddClick);
             this._ui.el.addEventListener('scroll', this._h.ddScroll);
+            this._ui.el.addEventListener('wheel', this._h.ddWheel, { passive: true });
             this._ui.el.addEventListener('mousedown', this._h.ddMousedown);
             this._ui.el.addEventListener('mousemove', this._h.ddMousemove);
         }
@@ -1251,6 +1264,7 @@
             const EVENT_MAP = {
                 ddClick: 'click',
                 ddScroll: 'scroll',
+                ddWheel: 'wheel',
                 ddMousedown: 'mousedown',
                 ddMousemove: 'mousemove',
             };

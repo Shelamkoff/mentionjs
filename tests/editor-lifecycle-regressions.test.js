@@ -74,6 +74,82 @@ it.each([
     expect(instance.getMentions()[0].name).toBe('Alice');
 });
 
+it.each([
+    ['textarea', 0], ['textarea', 1], ['contenteditable', 0], ['contenteditable', 1],
+])('paginates a non-overflowing %s list by an explicit downward wheel (%i items)', async (mode, count) => {
+    const host = makeHost(mode);
+    const page = Promise.withResolvers();
+    const searchFunction = vi.fn((_query, next) => next
+        ? page.promise
+        : { items: count ? [{ id: 1, name: 'First' }] : [], nextPageUrl: '/next' });
+    instance = new MentionJS(host, { debounceDelay: 0, searchFunction });
+    typeTrigger(host);
+    await vi.waitFor(() => expect(document.querySelector('.mention-dropdown.active')).not.toBeNull());
+    const list = document.querySelector('.mention-dropdown.active');
+    Object.defineProperties(list, {
+        scrollHeight: { configurable: true, value: 52 },
+        clientHeight: { configurable: true, value: 52 },
+    });
+    const wheel = (extra = {}) => {
+        const event = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 100, ...extra });
+        list.dispatchEvent(event);
+        return event;
+    };
+    for (const extra of [{ deltaY: -100 }, { deltaY: 0, deltaX: 100 },
+        { deltaY: 1, deltaX: 100 }, { ctrlKey: true }, { shiftKey: true }]) {
+        expect(wheel(extra).defaultPrevented).toBe(false);
+    }
+    const consume = event => event.preventDefault();
+    list.addEventListener('wheel', consume, { capture: true, once: true });
+    expect(wheel().defaultPrevented).toBe(true);
+    expect(searchFunction).toHaveBeenCalledTimes(1);
+
+    expect(wheel().defaultPrevented).toBe(false);
+    await vi.waitFor(() => expect(searchFunction).toHaveBeenCalledTimes(2));
+    expect(searchFunction).toHaveBeenLastCalledWith('', '/next');
+    wheel(); wheel();
+    expect(searchFunction).toHaveBeenCalledTimes(2);
+    page.resolve({ items: [{ id: 2, name: 'Later' }], nextPageUrl: null });
+    await vi.waitFor(() => expect(list.querySelectorAll('.mention-item[data-index]')).toHaveLength(count + 1));
+    expect(list.querySelector('.mention-no-results')).toBeNull();
+    wheel();
+    expect(searchFunction).toHaveBeenCalledTimes(2);
+
+    // JSDOM has no layout or scrollIntoView; native keyboard/scroll behavior
+    // is covered by the browser fixture.
+    for (const row of list.querySelectorAll('.mention-item[data-index]')) row.scrollIntoView = vi.fn();
+    if (count) host.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+    host.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    expect(instance.getMentions()).toHaveLength(1);
+    expect(instance.getMentions()[0].name).toBe('Later');
+    instance.destroy();
+    wheel();
+    expect(searchFunction).toHaveBeenCalledTimes(2);
+});
+
+it.each(['textarea', 'contenteditable'])('leaves real scroll pagination as the owner of an overflowing %s list', async mode => {
+    const host = makeHost(mode);
+    const searchFunction = vi.fn(async (_query, page) => page
+        ? { items: [{ id: 90, name: 'Later' }], nextPageUrl: null }
+        : { items: Array.from({ length: 7 }, (_, index) => ({ id: index, name: 'First ' + index })), nextPageUrl: '/next' });
+    instance = new MentionJS(host, { debounceDelay: 0, searchFunction });
+    typeTrigger(host);
+    await vi.waitFor(() => expect(document.querySelector('.mention-dropdown.active')).not.toBeNull());
+    const list = document.querySelector('.mention-dropdown.active');
+    Object.defineProperties(list, {
+        scrollHeight: { configurable: true, value: 370 },
+        clientHeight: { configurable: true, value: 236 },
+    });
+    const wheel = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 500 });
+    list.dispatchEvent(wheel);
+    expect(wheel.defaultPrevented).toBe(false);
+    expect(searchFunction).toHaveBeenCalledTimes(1);
+    list.scrollTop = 134;
+    list.dispatchEvent(new Event('scroll'));
+    await vi.waitFor(() => expect(searchFunction).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(list.querySelectorAll('.mention-item[data-index]')).toHaveLength(8));
+});
+
 it('pagination cannot unwrap a provisional IME token before compositionend', async () => {
     const host = makeHost();
     const page = Promise.withResolvers();

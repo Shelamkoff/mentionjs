@@ -140,6 +140,8 @@ Must return a Promise resolving to:
 
 You may also return a plain array of items (without pagination).
 
+If the current page is too short to scroll, a deliberate downward mouse-wheel action can request its continuation; no additional page is fetched automatically.
+
 Empty-string queries (`query === ''`) are executed immediately (no debounce) to show the initial list when the trigger character is typed.
 
 Contenteditable searches accept spaces by default. Textarea searches end at whitespace. Set `allowSpacesInQuery` to override either default. The rich editor sends non-breaking spaces as ordinary spaces. Line breaks and tabs end the query.

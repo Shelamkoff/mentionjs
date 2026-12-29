@@ -274,6 +274,106 @@ try {
             'First non-empty page did not commit its selection in ' + id);
     }
 
+    // Short pages have no native scroll event. A deliberate downward wheel
+    // must be able to request their continuation, without consuming the event.
+    // Where a WebDriver does not implement wheel actions, exercise the wheel
+    // handler as a controlled DOM event and keep native scrolling separate.
+    let nativePaginationWheel = true;
+    const paginationWheel = async (deltaY) => {
+        if (nativePaginationWheel) {
+            const point = await execute(`
+                const rect = document.querySelector('.mention-dropdown.active').getBoundingClientRect();
+                return { x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 2) };
+            `);
+            try {
+                await request(base + '/actions', 'POST', { actions: [{ type: 'wheel', id: 'mention-wheel',
+                    actions: [{ type: 'scroll', origin: 'viewport', duration: 0,
+                        x: point.x, y: point.y, deltaX: 0, deltaY }] }] });
+                return;
+            } catch (error) {
+                if (BROWSER !== 'firefox' || !/unsupported operation|unknown variant [`"' ]*wheel|wheel[^.]*not (supported|implemented)/i.test(error.message)) throw error;
+                nativePaginationWheel = false;
+                console.log('Firefox WebDriver wheel action unsupported; using controlled DOM wheel and native scroll.');
+            }
+        }
+        await execute(`
+            const list = document.querySelector('.mention-dropdown.active');
+            list.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: arguments[0] }));
+        `, [deltaY]);
+    };
+    for (const id of ['textarea', 'editor']) for (const count of [0, 1, 7]) {
+        await execute(`
+            window.__instance.destroy();
+            const host = document.getElementById(arguments[0]);
+            const count = arguments[1];
+            if (host.tagName === 'TEXTAREA') host.value = '';
+            else host.replaceChildren();
+            host.focus();
+            if (host.tagName === 'TEXTAREA') host.setSelectionRange(0, 0);
+            else window.getSelection().collapse(host, 0);
+            window.__wheelPages = [];
+            window.__wheelEvents = [];
+            window.__instance = new MentionJS(host, {
+                debounceDelay: 0,
+                searchFunction: async (query, next) => {
+                    window.__wheelPages.push(next ?? null);
+                    return next ? { items: [{ id: 90, name: 'Wheel result' }], nextPageUrl: null }
+                        : { items: Array.from({ length: count }, (_, i) => ({ id: i, name: 'First ' + i })), nextPageUrl: '/next' };
+                },
+            });
+        `, [id, count]);
+        await sendKeys('@');
+        const initial = await waitFor(() => execute(`
+            const list = document.querySelector('.mention-dropdown.active');
+            if (!list || getComputedStyle(list).opacity !== '1') return null;
+            return { client: list.clientHeight, scroll: list.scrollHeight, rows: list.querySelectorAll('.mention-item[data-index]').length,
+                pages: window.__wheelPages.slice() };
+        `), Boolean, 'Wheel pagination initial list not visible');
+        assert(initial.rows === count && initial.pages.length === 1 &&
+            (count === 7 ? initial.scroll > initial.client : initial.scroll === initial.client),
+            'Wrong initial wheel pagination geometry: ' + JSON.stringify({ id, count, initial }));
+        await execute(`
+            const list = document.querySelector('.mention-dropdown.active');
+            list.addEventListener('wheel', event => window.__wheelEvents.push({
+                trusted: event.isTrusted, prevented: event.defaultPrevented, deltaY: event.deltaY,
+            }));
+            if (arguments[0] < 2) list.addEventListener('wheel', event => event.preventDefault(), { capture: true, once: true });
+        `, [count]);
+        if (count < 2) {
+            await paginationWheel(500);
+            const cancelled = await waitFor(() => execute('return window.__wheelEvents[0] ?? null'),
+                Boolean, 'Cancelled wheel did not reach dropdown');
+            assert(cancelled.trusted === nativePaginationWheel && cancelled.prevented === true && cancelled.deltaY > 0,
+                'Host cancellation was not observed: ' + JSON.stringify(cancelled));
+            assert(await execute('return window.__wheelPages.length') === 1,
+                'Cancelled wheel requested another page');
+        }
+        await paginationWheel(500);
+        if (!nativePaginationWheel && count === 7) {
+            // The controlled WheelEvent does not perform native default scrolling.
+            await execute("const list = document.querySelector('.mention-dropdown.active'); list.scrollTop = list.scrollHeight;");
+        }
+        const loaded = await waitFor(() => execute(`
+            const list = document.querySelector('.mention-dropdown.active');
+            if (!list) return null;
+            return { pages: window.__wheelPages.slice(), last: window.__wheelEvents.at(-1),
+                names: [...list.querySelectorAll('.mention-item[data-index] .mention-name')].map(e => e.textContent),
+                top: list.scrollTop };
+        `), value => value?.names.at(-1) === 'Wheel result', 'Wheel continuation did not load');
+        assert(loaded.pages.length === 2 && loaded.pages[1] === '/next' &&
+            loaded.last.trusted === nativePaginationWheel && loaded.last.prevented === false && loaded.last.deltaY > 0,
+            'Wheel continuation duplicated or consumed the wheel: ' + JSON.stringify(loaded));
+        if (count === 7) assert(loaded.top > 0, 'Overflowing list was not scrolled');
+        else {
+            if (count) await sendKeys('\uE015'); // ArrowDown to the appended result
+            await sendKeys('\uE007'); // Enter
+            const mentions = await execute('return window.__instance.getMentions()');
+            assert(mentions.length === 1 && mentions[0].name === 'Wheel result',
+                'Wheel continuation did not support ordinary keyboard commit');
+        }
+    }
+    console.log(`PASS: ${nativePaginationWheel ? 'trusted native' : 'controlled DOM'} wheel pagination (6 cases)`);
+
     // A renderer may cache a distinct row per item across search queries.
     // Reordering the results must also clear the old visual selection.
     for (const id of ['textarea', 'editor']) {
