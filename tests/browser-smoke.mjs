@@ -274,6 +274,64 @@ try {
             'First non-empty page did not commit its selection in ' + id);
     }
 
+    // A renderer may cache a distinct row per item across search queries.
+    // Reordering the results must also clear the old visual selection.
+    for (const id of ['textarea', 'editor']) {
+        await execute(`
+            window.__instance.destroy();
+            const host = document.getElementById(arguments[0]);
+            if (host.tagName === 'TEXTAREA') host.value = '';
+            else host.replaceChildren();
+            host.focus();
+            if (host.tagName === 'TEXTAREA') host.setSelectionRange(0, 0);
+            else window.getSelection().collapse(host, 0);
+            const alice = { id: 1, name: 'Alice' }, bob = { id: 2, name: 'Bob' };
+            window.__cachedRows = new Map();
+            window.__instance = new MentionJS(host, {
+                debounceDelay: 0,
+                searchFunction: async query => query ? [bob, alice] : [alice, bob],
+                renderItem(data) {
+                    if (!window.__cachedRows.has(data.id)) {
+                        const row = document.createElement('div');
+                        row.textContent = data.name;
+                        row.classList.add('custom-row');
+                        window.__cachedRows.set(data.id, row);
+                    }
+                    return window.__cachedRows.get(data.id);
+                },
+            });
+        `, [id]);
+        await sendKeys('@');
+        await waitFor(
+            () => execute("return document.querySelector('.mention-dropdown.active .mention-active')?.textContent"),
+            (value) => value === 'Alice', 'Initial cached row was not selected'
+        );
+        await sendKeys('a');
+        const result = await waitFor(
+            () => execute(`
+                const host = document.getElementById(arguments[0]);
+                const rows = [...document.querySelectorAll('.mention-dropdown.active [role=option]')];
+                if (rows.length !== 2 || rows[0] !== window.__cachedRows.get(2)) return null;
+                return {
+                    identities: rows[1] === window.__cachedRows.get(1),
+                    active: rows.filter(row => row.classList.contains('mention-active')).map(row => row.textContent),
+                    selected: rows.filter(row => row.getAttribute('aria-selected') === 'true').map(row => row.textContent),
+                    customClass: rows.every(row => row.classList.contains('custom-row')),
+                    descendant: document.getElementById(host.getAttribute('aria-activedescendant')) === rows[0],
+                };
+            `, [id]),
+            Boolean, 'Reordered cached custom rows did not appear'
+        );
+        assert(result.identities && result.customClass && result.descendant &&
+            result.active.join(',') === 'Bob' && result.selected.join(',') === 'Bob',
+            'Cached custom row selection was inconsistent: ' + JSON.stringify(result));
+        await sendKeys('\uE007'); // Enter
+        const mentions = await execute('return window.__instance.getMentions()');
+        assert(mentions.length === 1 && mentions[0].name === 'Bob',
+            'Cached custom row did not commit its updated selection in ' + id);
+    }
+    console.log('PASS: cached custom rows retain identity and exactly one active selection');
+
     // 3. Escape must cancel a pending search before its response arrives.
     await execute(`
         window.__instance.destroy();

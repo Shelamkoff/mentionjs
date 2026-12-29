@@ -353,3 +353,47 @@ it.each(['input', 'cancel'])('keeps a search started while clearing a debounce d
     else typeQuery(field, 'other');
     await vi.waitFor(() => expect(document.querySelector('.mention-name')?.textContent).toBe('Latest'));
 });
+
+it('resets the active class when cached custom rows change selection on a new query', async () => {
+    const alice = { id: 1, name: 'Alice' };
+    const bob = { id: 2, name: 'Bob' };
+    const rows = new Map();
+    const selected = vi.fn();
+    const { field, instance } = makeTextarea({
+        debounceDelay: 0,
+        searchFunction: async query => query ? [bob, alice] : [alice, bob],
+        renderItem(data) {
+            if (!rows.has(data.id)) {
+                const row = document.createElement('div');
+                row.textContent = data.name;
+                row.classList.add('custom-row');
+                rows.set(data.id, row);
+            }
+            return rows.get(data.id);
+        },
+        onMentionSelect: selected,
+    });
+    field.focus();
+    typeQuery(field, '');
+    await vi.waitFor(() => {
+        expect(document.querySelector('.mention-active')?.textContent).toBe('Alice');
+        expect(document.querySelectorAll('[role="option"]')).toHaveLength(2);
+    });
+
+    typeQuery(field, 'a');
+    await vi.waitFor(() => {
+        expect(document.querySelector('[aria-selected="true"]')).toBe(rows.get(bob.id));
+        expect(document.querySelectorAll('[role="option"]')).toHaveLength(2);
+    });
+    const options = [...document.querySelectorAll('[role="option"]')];
+    expect(options).toEqual([rows.get(bob.id), rows.get(alice.id)]);
+    expect([...document.querySelectorAll('.mention-active')]).toEqual([rows.get(bob.id)]);
+    expect(rows.get(alice.id).getAttribute('aria-selected')).toBe('false');
+    expect(rows.get(alice.id).classList.contains('custom-row')).toBe(true);
+    expect(document.getElementById(field.getAttribute('aria-activedescendant'))).toBe(rows.get(bob.id));
+
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    expect(field.value).toBe('@Bob ');
+    expect(instance.getMentions()).toEqual([{ id: 2, name: 'Bob', start: 0, end: 4 }]);
+    expect(selected).toHaveBeenCalledExactlyOnceWith({ id: 2, name: 'Bob' });
+});

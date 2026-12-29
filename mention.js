@@ -253,7 +253,7 @@
                 const custom = this._safeRender('renderItem', rendererData.get(data) ?? data, index, index === selectedIndex);
                 if (custom instanceof HTMLElement) {
                     if (!custom.classList.contains('mention-item')) custom.classList.add('mention-item');
-                    if (index === selectedIndex) custom.classList.add('mention-active');
+                    custom.classList.toggle('mention-active', index === selectedIndex);
                     custom.dataset.index = index;
                     custom.id = this.getOptionId(index);
                     custom.setAttribute('role', 'option');
