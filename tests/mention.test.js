@@ -4127,6 +4127,82 @@ describe('MentionJS dismissed search and native trigger recovery', () => {
         mention.destroy();
     });
 
+    it.each(
+        [false, true].flatMap(previous => [false, true].flatMap(allowSpacesInQuery =>
+            [false, true].map(shiftKey => ({previous, allowSpacesInQuery, shiftKey}))))
+    )('lets native Enter edit a textarea during a pending query (previous=$previous, spaces=$allowSpacesInQuery, shift=$shiftKey)', async ({previous, allowSpacesInQuery, shiftKey}) => {
+        const textarea = document.createElement('textarea');
+        document.body.appendChild(textarea);
+        const requests = [];
+        const onMentionSelect = vi.fn();
+        const mention = new MentionJS(textarea, {
+            debounceDelay: 0, allowSpacesInQuery, provideSearchContext: true, onMentionSelect,
+            searchFunction(query, page, {signal}) {
+                if (previous && query === '') return Promise.resolve([{id: 1, name: 'Alice'}]);
+                return new Promise(resolve => requests.push({query, signal, resolve}));
+            },
+        });
+        try {
+            textarea.focus();
+            textarea.value = '@';
+            textarea.setSelectionRange(1, 1);
+            input(textarea);
+            if (previous) {
+                await vi.waitFor(() => expect(document.querySelector('.mention-dropdown.active')).not.toBeNull());
+            } else {
+                await vi.waitFor(() => expect(requests.some(r => r.query === '')).toBe(true));
+            }
+            textarea.value = '@a';
+            textarea.setSelectionRange(2, 2);
+            input(textarea);
+            await vi.waitFor(() => expect(requests.some(r => r.query === 'a')).toBe(true));
+            expect(Boolean(document.querySelector('.mention-dropdown'))).toBe(previous);
+            expect(document.querySelector('.mention-dropdown.active')).toBeNull();
+            expect(textarea.hasAttribute('aria-controls')).toBe(false);
+
+            const event = new KeyboardEvent('keydown', {
+                key: 'Enter', shiftKey, bubbles: true, cancelable: true,
+            });
+            textarea.dispatchEvent(event);
+            expect(event.defaultPrevented).toBe(false);
+
+            // jsdom does not execute the native key default. Simulate the
+            // subsequent textarea edit and verify cancellation/late results.
+            textarea.value = '@a\n';
+            textarea.setSelectionRange(3, 3);
+            input(textarea);
+            expect(requests.find(r => r.query === 'a').signal.aborted).toBe(true);
+            for (const request of requests) request.resolve([{id: 2, name: 'Stale'}]);
+            await new Promise(resolve => setTimeout(resolve, 5));
+            expect(textarea.value).toBe('@a\n');
+            expect(mention.getMentions()).toEqual([]);
+            expect(onMentionSelect).not.toHaveBeenCalled();
+            expect(document.querySelector('.mention-dropdown')).toBeNull();
+        } finally {
+            mention.destroy();
+        }
+    });
+
+    it('keeps Enter handling for a settled visible empty result', async () => {
+        const textarea = document.createElement('textarea');
+        document.body.appendChild(textarea);
+        const mention = new MentionJS(textarea, {searchFunction: async () => []});
+        try {
+            textarea.focus();
+            textarea.value = '@';
+            textarea.setSelectionRange(1, 1);
+            input(textarea);
+            await vi.waitFor(() => expect(document.querySelector('.mention-dropdown.active')).not.toBeNull());
+            const event = new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true});
+            textarea.dispatchEvent(event);
+            expect(event.defaultPrevented).toBe(true);
+            expect(textarea.value).toBe('@');
+            expect(document.querySelector('.mention-dropdown')).toBeNull();
+        } finally {
+            mention.destroy();
+        }
+    });
+
     it('lets Tab move focus when no matching results exist', async () => {
         const textarea = document.createElement('textarea');
         document.body.appendChild(textarea);

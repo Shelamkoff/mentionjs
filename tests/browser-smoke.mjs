@@ -1552,6 +1552,98 @@ try {
         }));
 
 
+    // A replacement query hides the old popup while its new results are
+    // pending. The mere presence of that retired DOM must not consume a
+    // native textarea newline, unlike a visible settled result list.
+    for (const previous of [false, true]) {
+        for (const [action, key] of [
+            ['Enter', '\uE007'], ['Shift+Enter', '\uE008\uE007\uE000'],
+            ['Tab', '\uE004'], ['Shift+Tab', '\uE008\uE004\uE000'], ['Escape', '\uE00C'],
+        ]) {
+            await request(base + '/url', 'POST', {url: fixtureUrl});
+            await execute(`
+                const previous = arguments[0];
+                const host = document.getElementById('textarea');
+                const before = document.createElement('button');
+                before.id = 'pending-before';
+                before.textContent = 'Previous';
+                const after = document.createElement('button');
+                after.id = 'pending-after';
+                after.textContent = 'Next';
+                host.before(before);
+                host.after(after);
+                host.value = '';
+                host.focus();
+                window.__pendingRequests = [];
+                window.__pendingKeys = [];
+                window.__pendingInputs = [];
+                window.__pendingSelections = [];
+                window.__instance = new MentionJS(host, {
+                    debounceDelay: 0, provideSearchContext: true,
+                    searchFunction(query, page, {signal}) {
+                        if (previous && query === '') return Promise.resolve([{id: 1, name: 'Alice'}]);
+                        return new Promise(resolve => window.__pendingRequests.push({query, signal, resolve}));
+                    },
+                    onMentionSelect(data) { window.__pendingSelections.push(data); },
+                });
+                host.addEventListener('keydown', event => {
+                    if (['Enter', 'Tab', 'Escape'].includes(event.key)) {
+                        window.__pendingKeys.push({key: event.key, prevented: event.defaultPrevented, trusted: event.isTrusted});
+                    }
+                });
+                host.addEventListener('input', event => {
+                    window.__pendingInputs.push({type: event.inputType, trusted: event.isTrusted});
+                });
+            `, [previous]);
+            await sendKeys('@');
+            await waitFor(
+                () => execute(previous
+                    ? "return !!document.querySelector('.mention-dropdown.active')"
+                    : "return window.__pendingRequests.some(r => r.query === '')"),
+                Boolean, 'Initial pending Enter control not ready'
+            );
+            await sendKeys('a');
+            await waitFor(
+                () => execute("return window.__pendingRequests.some(r => r.query === 'a')"),
+                Boolean, 'Replacement query did not start'
+            );
+            const context = await execute(`
+                const host = document.getElementById('textarea');
+                return {
+                    value: host.value, mounted: !!document.querySelector('.mention-dropdown'),
+                    visible: !!document.querySelector('.mention-dropdown.active'),
+                    controlled: host.hasAttribute('aria-controls'),
+                };
+            `);
+            assert(context.value === '@a' && context.mounted === previous && !context.visible && !context.controlled,
+                'Invalid pending textarea keyboard context: ' + JSON.stringify(context));
+            await sendKeys(key);
+            await waitFor(
+                () => execute("return window.__pendingRequests.find(r => r.query === 'a').signal.aborted"),
+                Boolean, 'Pending search was not cancelled by ' + action
+            );
+            await execute("for (const request of window.__pendingRequests) request.resolve([{id: 2, name: 'Stale'}]);");
+            await sleep(100);
+            const result = await execute(`
+                const host = document.getElementById('textarea');
+                return {
+                    value: host.value, focused: document.activeElement.id,
+                    keys: window.__pendingKeys, inputs: window.__pendingInputs,
+                    selected: window.__pendingSelections,
+                    mentions: window.__instance.getMentions(),
+                    dropdown: !!document.querySelector('.mention-dropdown'),
+                };
+            `);
+            const newline = action.endsWith('Enter');
+            const focus = action === 'Tab' ? 'pending-after' : action === 'Shift+Tab' ? 'pending-before' : 'textarea';
+            assert(result.value === (newline ? '@a\n' : '@a') && result.focused === focus &&
+                result.keys.length === 1 && result.keys[0].trusted && result.keys[0].prevented === (action === 'Escape') &&
+                (!newline || result.inputs.some(event => event.trusted && ['insertLineBreak', 'insertParagraph'].includes(event.type))) &&
+                !result.selected.length && !result.mentions.length && !result.dropdown,
+                'Pending textarea key did not preserve native behavior (' + previous + ', ' + action + '): ' + JSON.stringify(result));
+        }
+    }
+
     // Native Undo/Redo is exercised with actual browser keyboard input,
     // not with a deprecated editing command or a monkey-patched method.
     await request(base + '/url', 'POST', { url: fixtureUrl });

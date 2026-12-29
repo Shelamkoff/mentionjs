@@ -1408,6 +1408,10 @@
             if (!this._ui.el) return;
 
             if (this._searchSession.items.length === 0) {
+                // A new query can reuse the previous popup while hidden.
+                // With no visible result to accept, Enter is a native edit,
+                // just as when the first query has not mounted a popup.
+                if (e.key === 'Enter' && !this._ui.el.classList.contains('active')) return;
                 if (e.key === 'Tab') {
                     // No candidate to accept: keep normal form focus traversal.
                     this._closeDropdown();
