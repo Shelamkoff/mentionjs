@@ -2507,9 +2507,27 @@ try {
                         anchor = range.getBoundingClientRect(); ref.remove();
                     } else anchor = host.querySelector('span.mention.active').getBoundingClientRect();
                     const rect = list.getBoundingClientRect();
+                    // Capture the engine's actual absolute positioning origin
+                    // independently of the library's coordinate conversion.
+                    const probe = document.createElement('span');
+                    probe.style.cssText = 'position:absolute;display:block;left:0;top:0;width:0;height:0;' +
+                        'margin:0;padding:0;border:0;visibility:hidden;pointer-events:none';
+                    document.body.append(probe);
+                    const origin = probe.getBoundingClientRect();
+                    probe.remove();
+                    const blockGeometry = node => {
+                        const bounds = node.getBoundingClientRect(), style = getComputedStyle(node);
+                        return { position:style.position, borderLeft:style.borderLeftWidth, borderTop:style.borderTopWidth,
+                            left:bounds.left, top:bounds.top, clientLeft:node.clientLeft, clientTop:node.clientTop,
+                            scrollLeft:node.scrollLeft, scrollTop:node.scrollTop };
+                    };
+                    const containingBlock = { zero:{left:origin.left, top:origin.top},
+                        body:blockGeometry(document.body), root:blockGeometry(document.documentElement),
+                        scrollingElement:document.scrollingElement?.tagName, scrollX, scrollY };
                     return { left:rect.left, right:rect.right, top:rect.top, bottom:rect.bottom, width:rect.width,
                         anchorLeft:anchor.left, anchorTop:anchor.top, anchorBottom:anchor.bottom,
-                        viewportWidth:innerWidth, viewportHeight:innerHeight, scroll:scrollY, localScroll:document.body.scrollTop };
+                        viewportWidth:innerWidth, viewportHeight:innerHeight, scroll:scrollY, localScroll:document.body.scrollTop,
+                        containingBlock };
                 `, [scenario.scale || '']), Boolean, 'Positioned body dropdown did not become visible');
                 const label = kind + ' ' + scenario.label;
                 const expectedLeft = Math.max(10, Math.min(geometry.anchorLeft, geometry.viewportWidth - 10 - geometry.width));
