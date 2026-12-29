@@ -2456,6 +2456,8 @@ try {
         { label: 'offset and scrolled body', body: 'position:relative;margin:35px 48px;border:7px solid transparent;left:25px;top:15px', x:570, y:690, scroll:200, above:true },
         { label: 'positioned document root', html: 'position:relative;margin:20px;border:6px solid transparent',
             body: 'margin:35px 48px;border:7px solid transparent', x:610, y:690, scroll:200, above:true },
+        { label: 'positioned document root without edge clamping', html: 'position:relative;margin:20px;border:6px solid transparent',
+            body: 'margin:35px 48px;border:7px solid transparent', x:90, y:350, scroll:200 },
         { label: 'locally scrollable positioned body', html: 'overflow:hidden',
             body: 'position:relative;margin:35px 48px;border:7px solid transparent;height:500px;overflow:auto', x:90, y:350, localScroll:150 },
         { label: 'scaled editor in positioned body', body: 'position:relative;margin:35px 48px;border:7px solid transparent',

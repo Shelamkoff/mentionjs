@@ -1212,3 +1212,59 @@ describe('body-attached dropdown containing block', () => {
         }
     });
 });
+
+describe('positioned document root containing block', () => {
+    it.each([[0, false], [0, true], [6, false], [6, true]])('retains the root border when CSSOM client metrics are %ipx (above=%s)', async (clientBorder, above) => {
+        const root = document.documentElement;
+        const originalStyle = root.getAttribute('style');
+        const originalScroller = Object.getOwnPropertyDescriptor(document, 'scrollingElement');
+        root.style.cssText = 'position:relative;margin:20px;border:6px solid transparent';
+        Object.defineProperty(document, 'scrollingElement', { configurable: true, value: root });
+        const bounds = (top, left, width, height) => ({
+            top, bottom: top + height, left, right: left + width, width, height,
+        });
+        // Actual native root padding-edge measurement at page scrollY=200
+        // is (26,-174) on both Chromium and Firefox, but their client
+        // metrics differ (6px and 0px, respectively).
+        const geometry = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function () {
+            if (this === root) return bounds(-180, 20, 760, 1400);
+            if (this.classList.contains('mention-dropdown')) {
+                return bounds((parseFloat(this.style.top) || 0) - 174,
+                    (parseFloat(this.style.left) || 0) + 26, 220, 100);
+            }
+            if (this.classList.contains('mention')) return above ? bounds(519, 636, 12, 24) : bounds(150, 200, 12, 24);
+            return bounds(0, 0, 0, 0);
+        });
+        vi.spyOn(root, 'clientLeft', 'get').mockReturnValue(clientBorder);
+        vi.spyOn(root, 'clientTop', 'get').mockReturnValue(clientBorder);
+        vi.spyOn(root, 'scrollTop', 'get').mockReturnValue(200);
+        vi.stubGlobal('scrollY', 200);
+        vi.stubGlobal('innerHeight', 600);
+        vi.stubGlobal('innerWidth', 800);
+        try {
+            const host = makeHost();
+            instance = new MentionJS(host, { searchFunction: async () => [{ id: 1, name: 'Alice' }] });
+            typeTrigger(host);
+            await vi.waitFor(() => {
+                const dropdown = document.querySelector('.mention-dropdown.active');
+                expect(dropdown).not.toBeNull();
+                const rect = dropdown.getBoundingClientRect();
+                if (above) {
+                    // Above the trigger and clamped at the viewport's right edge.
+                    expect([rect.right, rect.bottom]).toEqual([790, 519]);
+                } else {
+                    expect([rect.left, rect.top]).toEqual([200, 174]);
+                }
+            });
+        } finally {
+            instance?.destroy();
+            geometry.mockRestore();
+            vi.restoreAllMocks();
+            vi.unstubAllGlobals();
+            if (originalStyle === null) root.removeAttribute('style');
+            else root.setAttribute('style', originalStyle);
+            if (originalScroller) Object.defineProperty(document, 'scrollingElement', originalScroller);
+            else delete document.scrollingElement;
+        }
+    });
+});

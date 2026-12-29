@@ -423,9 +423,19 @@
             if (containingBlock) {
                 const bounds = containingBlock.getBoundingClientRect();
                 const pageScroller = containingBlock === document.scrollingElement;
-                originX = bounds.left + containingBlock.clientLeft + window.scrollX -
+                let paddingEdgeX = containingBlock.clientLeft;
+                let paddingEdgeY = containingBlock.clientTop;
+                if (containingBlock === document.documentElement) {
+                    // Firefox reports zero client borders for the scrolling
+                    // root even when it establishes a bordered containing block.
+                    // Keep larger client metrics (e.g. scrollbar placement).
+                    const style = window.getComputedStyle(containingBlock);
+                    paddingEdgeX = Math.max(paddingEdgeX, parseFloat(style.borderLeftWidth) || 0);
+                    paddingEdgeY = Math.max(paddingEdgeY, parseFloat(style.borderTopWidth) || 0);
+                }
+                originX = bounds.left + paddingEdgeX + window.scrollX -
                     (pageScroller ? 0 : containingBlock.scrollLeft);
-                originY = bounds.top + containingBlock.clientTop + window.scrollY -
+                originY = bounds.top + paddingEdgeY + window.scrollY -
                     (pageScroller ? 0 : containingBlock.scrollTop);
             }
             if (layout !== this._layout) return;
