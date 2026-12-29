@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 
 const DRIVER_URL = 'http://127.0.0.1:9515';
 const ELEMENT_KEY = 'element-6066-11e4-a52e-4f735466cecf';
@@ -3331,9 +3332,9 @@ try {
                 `);
                 assert(committed.text === prefix + token + suffix &&
                     committed.start === record.end && committed.end === record.end &&
-                    JSON.stringify(committed.rows) === JSON.stringify([record]) &&
-                    JSON.stringify(committed.slices) === JSON.stringify([token]) &&
-                    JSON.stringify(committed.selected) === JSON.stringify(mode === 'push' ? [] : [{ id: 'original', name }]),
+                    isDeepStrictEqual(committed.rows, [record]) &&
+                    isDeepStrictEqual(committed.slices, [token]) &&
+                    isDeepStrictEqual(committed.selected, mode === 'push' ? [] : [{ id: 'original', name }]),
                     'Textarea line-ending range/callback mismatch: ' + JSON.stringify({ mode, name, committed }));
                 await execute(`
                     const { host } = window.__lineEndings;
@@ -3347,8 +3348,8 @@ try {
                     return { afterEdit, final: s.instance.getMentions(), text: host.value, start, trusted: s.trusted };
                 `);
                 assert(next.trusted.includes('insertText') &&
-                    JSON.stringify(next.afterEdit) === JSON.stringify([record]) &&
-                    JSON.stringify(next.final) === JSON.stringify([record,
+                    isDeepStrictEqual(next.afterEdit, [record]) &&
+                    isDeepStrictEqual(next.final, [record,
                         { id: 'next', name: 'Next', start: next.start, end: next.start + 5 }]) &&
                     next.text.slice(record.start, record.end) === token,
                     'Textarea line-ending identity did not survive native edit and push: ' + JSON.stringify({ mode, name, next }));
