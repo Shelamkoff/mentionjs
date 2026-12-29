@@ -115,24 +115,18 @@
         };
     }
 
+    function explicitEditableState(node) {
+        const value = node.getAttribute?.('contenteditable')?.trim().toLowerCase();
+        if (value === '' || value === 'true' || value === 'plaintext-only') return true;
+        if (value === 'false') return false;
+        return null;
+    }
+
     function contentEditableState(element) {
-        let current = element;
-
-        while (current instanceof HTMLElement) {
-            const raw = current.getAttribute('contenteditable');
-
-            if (raw !== null) {
-                const value = raw.trim().toLowerCase();
-
-                if (value === '' || value === 'true' || value === 'plaintext-only') {
-                    return true;
-                }
-                if (value === 'false') return false;
-            }
-
-            current = current.parentElement;
+        for (let current = element; current instanceof HTMLElement; current = current.parentElement) {
+            const state = explicitEditableState(current);
+            if (state !== null) return state;
         }
-
         return false;
     }
 
@@ -516,12 +510,7 @@
             };
             if (!nextPageUrl) {
                 this._currentQuery = query;
-                this._cancelDebounce();
-                this._cancelActiveRequest();
-                if (requestId !== this._requestId) return null;
-                this._items = [];
-                this._nextPageUrl = null;
-                this._invalidateLoadingMore();
+                if (!this._resetSearch(requestId)) return null;
             }
 
             const execute = async () => {
@@ -659,13 +648,18 @@
         }
 
         cancel() {
-            const requestId = ++this._requestId;
+            this._resetSearch(++this._requestId);
+        }
+
+        _resetSearch(requestId) {
             this._cancelDebounce();
+            if (requestId !== this._requestId) return false;
             this._cancelActiveRequest();
-            if (requestId !== this._requestId) return;
+            if (requestId !== this._requestId) return false;
             this._items = [];
             this._nextPageUrl = null;
             this._invalidateLoadingMore();
+            return true;
         }
 
         _cancelDebounce() {
@@ -674,8 +668,10 @@
                 this._debounceReject = null;
             }
             if (this._debounceTimer !== null) {
-                clearTimeout(this._debounceTimer);
+                // A patched timer can start another query while cancelling.
+                const timer = this._debounceTimer;
                 this._debounceTimer = null;
+                clearTimeout(timer);
             }
         }
 
@@ -909,13 +905,8 @@
             }
 
             const tagName = element.tagName.toLowerCase();
-            const contentEditable = element.getAttribute('contenteditable');
-            const contentEditableValue = contentEditable?.trim().toLowerCase();
             const isTextarea = tagName === 'textarea';
-            const isContentEditable =
-                contentEditableValue === '' ||
-                contentEditableValue === 'true' ||
-                contentEditableValue === 'plaintext-only';
+            const isContentEditable = explicitEditableState(element) === true;
             const isEditingHost =
                 isContentEditable &&
                 !contentEditableState(element.parentElement);
@@ -1401,7 +1392,7 @@
             this._clearNativeBoundaryMarker();
             this._nativeTriggerPending = false;
             const sel = window.getSelection();
-            if (!sel?.rangeCount || !this._el.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+            if (!sel?.rangeCount || !this._ownsEditingRange(sel.getRangeAt(0))) {
                 this._closeDropdown(false);
                 return;
             }
@@ -1429,7 +1420,7 @@
                 this._mentionSpan = newSpan;
                 if (!this._dispatchContentEditableInput('insertText', this._opts.trigger)) return;
                 if (this._mentionSpan !== newSpan) return;
-                if (!newSpan.isConnected || !this._el.contains(newSpan)) {
+                if (!newSpan.isConnected || !this._ownsEditingNode(newSpan)) {
                     this._closeDropdown();
                     return;
                 }
@@ -2109,6 +2100,7 @@
             );
 
             committed.forEach((span) => {
+                if (!this._ownsEditingNode(span.parentElement, { includeReadOnly: true })) return;
                 const expected = this._opts.trigger + span.dataset.mentionName;
                 if (span.textContent === expected) return;
 
@@ -2142,6 +2134,25 @@
         // ContentEditable utilities
         // ─────────────────────────────────────────────
 
+        // DOM containment also includes independent editing hosts nested
+        // behind a contenteditable=false boundary.
+        _ownsEditingNode(node, { includeReadOnly = false } = {}) {
+            // A read-only wrapper can still contain this host's saved tokens.
+            let editableInside = false;
+            for (let current = node; current; current = current.parentElement) {
+                if (current === this._el) return true;
+                const state = explicitEditableState(current);
+                if (state === false && (!includeReadOnly || editableInside)) return false;
+                if (state) editableInside = true;
+            }
+            return false;
+        }
+
+        _ownsEditingRange(range) {
+            return this._ownsEditingNode(range.startContainer) &&
+                (range.collapsed || this._ownsEditingNode(range.endContainer));
+        }
+
         _isMentionSpan(span) {
             if (!(span instanceof HTMLElement) || !span.matches('span.mention')) return false;
             return span.dataset.mentionjsToken === 'true' ||
@@ -2155,7 +2166,7 @@
             const findSpan = (node) => {
                 const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
                 const span = element?.closest?.('span.mention') ?? null;
-                return span && this._el.contains(span) && this._isMentionSpan(span) ? span : null;
+                return span && this._ownsEditingNode(span.parentElement) && this._isMentionSpan(span) ? span : null;
             };
 
             const startSpan = findSpan(range.startContainer);
@@ -2269,6 +2280,7 @@
 
         _findEdgeTextNode(node, fromEnd) {
             if (!node) return null;
+            if (explicitEditableState(node) === false) return null;
             // Empty text nodes are not an editable character or separator.
             if (node.nodeType === Node.TEXT_NODE) {
                 return node.textContent.length ? node : null;
@@ -2300,7 +2312,7 @@
                 return node.textContent.length ? node : null;
             }
             if (node.nodeType !== Node.ELEMENT_NODE) return null;
-            if (node.tagName === 'BR') return node;
+            if (node.tagName === 'BR' || explicitEditableState(node) === false) return node;
 
             const children = node.childNodes;
             if (fromEnd) {
@@ -2866,6 +2878,7 @@
                 )
             )
                 .filter((el) => (
+                    this._ownsEditingNode(el.parentElement, { includeReadOnly: true }) &&
                     el.textContent === this._opts.trigger + el.dataset.mentionName
                 ))
                 .map((el) => ({
@@ -2933,8 +2946,7 @@
 
                 if (sel?.rangeCount) {
                     const candidate = sel.getRangeAt(0);
-                    const container = candidate.commonAncestorContainer;
-                    if (container === this._el || this._el.contains(container)) {
+                    if (this._ownsEditingRange(candidate)) {
                         range = candidate.cloneRange();
 
                         // Committed mentions are atomic. Never split their DOM

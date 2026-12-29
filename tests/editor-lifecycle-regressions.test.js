@@ -109,15 +109,20 @@ describe('host-canceled editing events', () => {
     });
 });
 
+function makeIslandHosts() {
+    const outer = makeHost();
+    const boundary = document.createElement('div');
+    boundary.setAttribute('contenteditable', 'false');
+    const inner = document.createElement('div');
+    inner.setAttribute('contenteditable', 'true');
+    boundary.append(inner);
+    outer.append(boundary);
+    return { inner, outer };
+}
+
 describe('contenteditable editing-host ownership', () => {
     it('does not process input from an independently editable island', async () => {
-        const outer = makeHost();
-        const boundary = document.createElement('div');
-        boundary.setAttribute('contenteditable', 'false');
-        const inner = document.createElement('div');
-        inner.setAttribute('contenteditable', 'true');
-        boundary.append(inner);
-        outer.append(boundary);
+        const { inner, outer } = makeIslandHosts();
         const outerSearch = vi.fn().mockResolvedValue([{ id: 1, name: 'Outer' }]);
         const outerInstance = new MentionJS(outer, { searchFunction: outerSearch });
         try {
@@ -710,4 +715,100 @@ it('does not commit a mention when a custom result cancels its click', async () 
     expect(instance.getMentions()).toEqual([]);
     option.click();
     expect(instance.getMentions()).toMatchObject([{ id: 1, name: 'Alice' }]);
+});
+
+function makeIsland(trigger = '@') {
+    const { inner, outer } = makeIslandHosts();
+    instance = new MentionJS(outer, { emitInputOnProgrammaticChange: true });
+    const island = new MentionJS(inner, { trigger });
+    return { outer, inner, island };
+}
+
+it('reports only mentions committed in its own editing host', () => {
+    const { inner, island } = makeIsland();
+    try {
+        inner.focus();
+        window.getSelection().collapse(inner, 0);
+        island.push({ id: 1, name: 'Inner' });
+        expect(island.getMentions()).toEqual([{ id: '1', name: 'Inner' }]);
+        expect(instance.getMentions()).toEqual([]);
+    } finally { island.destroy(); }
+});
+
+it('push ignores a selection in an independently editable island', () => {
+    const { inner, island } = makeIsland();
+    try {
+        inner.textContent = 'draft';
+        inner.focus();
+        window.getSelection().selectAllChildren(inner);
+        instance.push({ id: 2, name: 'Outer' });
+        expect(inner.textContent).toBe('draft');
+        expect(island.getMentions()).toEqual([]);
+        expect(instance.getMentions()).toEqual([{ id: '2', name: 'Outer' }]);
+    } finally { island.destroy(); }
+});
+
+it('reconciling an outer edit does not invalidate an inner mention with another trigger', () => {
+    const { inner, outer, island } = makeIsland('#');
+    try {
+        inner.focus();
+        window.getSelection().collapse(inner, 0);
+        island.push({ id: 1, name: 'Inner' });
+        outer.focus();
+        window.getSelection().collapse(outer, 0);
+        instance.push({ id: 2, name: 'Outer' });
+        expect(island.getMentions()).toEqual([{ id: '1', name: 'Inner' }]);
+    } finally { island.destroy(); }
+});
+
+it('ignores a beforeinput trigger while selection belongs to a nested editing host', () => {
+    const { inner, outer, island } = makeIsland();
+    try {
+        inner.focus();
+        window.getSelection().collapse(inner, 0);
+        const event = new InputEvent('beforeinput', {
+            bubbles: true, cancelable: true, inputType: 'insertText', data: '@',
+        });
+        outer.dispatchEvent(event);
+        expect(event.defaultPrevented).toBe(false);
+        expect(inner.textContent).toBe('');
+    } finally { island.destroy(); }
+});
+
+it('keeps saved mentions wrapped in non-editable markup without an inner editor', () => {
+    const host = makeHost();
+    instance = new MentionJS(host);
+    instance.push({ id: 1, name: 'Saved' });
+    const mention = host.querySelector('.mention');
+    const wrapper = document.createElement('span');
+    wrapper.setAttribute('contenteditable', 'false');
+    mention.replaceWith(wrapper);
+    wrapper.append(mention);
+    expect(instance.getMentions()).toEqual([{ id: '1', name: 'Saved' }]);
+});
+
+it('Backspace at the start of a mention cannot edit text in an adjacent island', () => {
+    const { inner, outer, island } = makeIsland();
+    try {
+        inner.textContent = 'draft';
+        window.getSelection().collapse(outer, outer.childNodes.length);
+        instance.push({ id: 2, name: 'Outer' });
+        window.getSelection().collapse(outer.querySelector('.mention').firstChild, 0);
+        outer.dispatchEvent(new InputEvent('beforeinput', {
+            bubbles: true, cancelable: true, inputType: 'deleteContentBackward',
+        }));
+        expect(inner.textContent).toBe('draft');
+    } finally { island.destroy(); }
+});
+
+it('does not place the outer caret on a separator from a nested editor', () => {
+    const { inner, outer, island } = makeIsland();
+    try {
+        inner.textContent = ' draft';
+        const selection = window.getSelection();
+        selection.collapse(outer, 0);
+        instance.push({ id: 2, name: 'Outer' });
+        expect(inner.contains(selection.anchorNode)).toBe(false);
+        expect(outer.querySelector('.mention').nextSibling.textContent).toBe('\u00A0');
+    } finally { island.destroy(); }
 });

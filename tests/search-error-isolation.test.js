@@ -336,3 +336,20 @@ it('waits the full debounce interval across the browser timer limit and cancels 
         expect(searchFunction).toHaveBeenCalledTimes(1);
     } finally { vi.useRealTimers(); }
 });
+
+it.each(['input', 'cancel'])('keeps a search started while clearing a debounce during %s', async mode => {
+    const { field } = makeTextarea({
+        debounceDelay: 500,
+        searchFunction: async query => [{ id: 1, name: query || 'Latest' }],
+    });
+    field.focus();
+    typeQuery(field, 'old');
+    const cancelTimer = globalThis.clearTimeout;
+    vi.spyOn(globalThis, 'clearTimeout').mockImplementationOnce(timer => {
+        cancelTimer(timer);
+        typeQuery(field, '');
+    });
+    if (mode === 'cancel') field.dispatchEvent(new Event('blur'));
+    else typeQuery(field, 'other');
+    await vi.waitFor(() => expect(document.querySelector('.mention-name')?.textContent).toBe('Latest'));
+});
