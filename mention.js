@@ -729,6 +729,15 @@
             this._trigger = trigger;
             this._edit = null;
             this._mentions = [];
+            this._dismissedTrigger = null;
+        }
+
+        get dismissedTriggerStart() {
+            return this._dismissedTrigger?.start ?? null;
+        }
+
+        setDismissedTrigger(start) {
+            this._dismissedTrigger = start === null ? null : { start, end: start + this._trigger.length };
         }
 
         captureEdit(element, event) {
@@ -802,7 +811,7 @@
                     text.startsWith(previousText.substring(0, edit.start)) &&
                     text.endsWith(suffix);
 
-                const project = ({ start, end }) => this._mentions.flatMap((mention) => {
+                const project = ({ start, end }, ranges = this._mentions) => ranges.flatMap((mention) => {
                     if (mention.end <= start) {
                         return [{ mention, start: mention.start, end: mention.end }];
                     }
@@ -816,9 +825,9 @@
                     return [];
                 });
 
-                const primary = project(this._resolveEdit(
-                    previousText, text, trustedEdit ? edit : null
-                ));
+                const primaryEdit = this._resolveEdit(previousText, text, trustedEdit ? edit : null);
+                const alternateEdit = trustedEdit ? null : this._resolveEditFromEnd(previousText, text);
+                const primary = project(primaryEdit);
 
                 if (trustedEdit) {
                     this._mentions = primary.map(({ mention, start, end }) => ({
@@ -828,7 +837,7 @@
                     // Without a trustworthy beforeinput range, identical text can
                     // match different original mentions. Keep metadata only if
                     // both possible edit alignments preserve the same source.
-                    const alternate = project(this._resolveEditFromEnd(previousText, text));
+                    const alternate = project(alternateEdit);
                     const positions = new Map(
                         alternate.map((item) => [item.mention, item])
                     );
@@ -841,6 +850,21 @@
                         })
                         .map(({ mention, start, end }) => ({ ...mention, start, end }));
                 }
+
+                // Escape dismisses the original trigger, not whichever
+                // character later occupies its offset. Apply the same
+                // proven edit range (and ambiguous alignment check) without
+                // adding the dismissed trigger to committed metadata.
+                if (this._dismissedTrigger) {
+                    const tracked = [this._dismissedTrigger];
+                    const kept = project(primaryEdit, tracked)[0];
+                    const other = alternateEdit ? project(alternateEdit, tracked)[0] : kept;
+                    this._dismissedTrigger = kept && other && kept.start === other.start && kept.end === other.end
+                        ? { start: kept.start, end: kept.end } : null;
+                }
+            }
+            if (this._dismissedTrigger && text.substring(this._dismissedTrigger.start, this._dismissedTrigger.end) !== this._trigger) {
+                this._dismissedTrigger = null;
             }
 
             this._mentions = this._mentions.filter((mention) => (
@@ -874,6 +898,15 @@
                 }
             });
 
+            if (this._dismissedTrigger) {
+                if (this._dismissedTrigger.start >= end) {
+                    this._dismissedTrigger.start += delta;
+                    this._dismissedTrigger.end += delta;
+                } else if (this._dismissedTrigger.end > start) {
+                    this._dismissedTrigger = null;
+                }
+            }
+
             this._mentions.push(mention);
             this._mentions.sort((a, b) => a.start - b.start);
         }
@@ -889,6 +922,7 @@
 
         clear() {
             this._mentions = [];
+            this.setDismissedTrigger(null);
             this.acknowledge('');
         }
 
@@ -1041,7 +1075,6 @@
             this._nativeTriggerPending = false;
             this._nativeMentionEdit = null;
             this._nativeBoundaryMarker = null;
-            this._dismissedTextareaStart = null;
             this._isComposing = false;
             this._compositionChanged = false;
             this._destroyed = false;
@@ -1352,7 +1385,7 @@
                 }
 
                 const token = this._findTokenAtCursor(this._el.value, this._el.selectionStart);
-                if (!token) {
+                if (!token || token.start === this._textareaMentions.dismissedTriggerStart) {
                     this._closeDropdown();
                     return;
                 }
@@ -1384,7 +1417,7 @@
                 token.start !== this._mentionStart ||
                 token.end !== this._mentionEnd ||
                 token.query !== query ||
-                token.start === this._dismissedTextareaStart) {
+                token.start === this._textareaMentions.dismissedTriggerStart) {
                 return null;
             }
             return token;
@@ -1408,15 +1441,11 @@
             const hasSelection = this._el.selectionStart !== this._el.selectionEnd;
             const token = hasSelection ? null : this._findTokenAtCursor(this._el.value, pos);
 
-            // Escape dismisses this token until its trigger is removed.
-            if (this._dismissedTextareaStart !== null) {
-                const start = this._dismissedTextareaStart;
-                if (this._el.value.slice(start, start + this._opts.trigger.length) !== this._opts.trigger) {
-                    this._dismissedTextareaStart = null;
-                } else if (token?.start === start) {
-                    this._closeDropdown();
-                    return;
-                }
+            // The store follows the original dismissed trigger through
+            // committed textarea edits until that identity is lost.
+            if (token && token.start === this._textareaMentions.dismissedTriggerStart) {
+                this._closeDropdown();
+                return;
             }
 
             if (token) {
@@ -1438,7 +1467,8 @@
             }
             if (e.key === 'Escape' && (this._ui.el || this._mentionStart !== null)) {
                 e.preventDefault();
-                this._dismissedTextareaStart = this._mentionStart;
+                this._textareaMentions.sync(this._el);
+                this._textareaMentions.setDismissedTrigger(this._mentionStart);
                 this._closeDropdown();
                 return;
             }
@@ -3209,7 +3239,7 @@
                 // Cancelling search can synchronously hand the host to another instance.
                 if (this._destroyed) return;
             }
-            this._dismissedTextareaStart = null;
+            this._textareaMentions?.setDismissedTrigger(null);
 
             if (this._isTextarea) {
                 this._textareaMentions.sync(this._el);
@@ -3322,7 +3352,6 @@
             this._assertAlive();
 
             if (this._isTextarea) {
-                this._dismissedTextareaStart = null;
                 this._el.value = '';
                 this._textareaMentions.clear();
             } else {
@@ -3339,7 +3368,7 @@
             if (this._destroyed) return;
             this._destroyed = true;
 
-            this._dismissedTextareaStart = null;
+            this._textareaMentions?.setDismissedTrigger(null);
             runCleanups([
                 () => this._unbindElementEvents(),
                 () => this._unbindDocumentClick(),

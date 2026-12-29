@@ -4094,6 +4094,177 @@ describe('MentionJS committed identity and atomic insertion regressions', () => 
 });
 
 describe('MentionJS dismissed search and native trigger recovery', () => {
+    it.each(['shift-prefix', 'new-earlier-token', 'same-text-trigger-replacement', 'canceled-replacement',
+        'ambiguous-identical-triggers', 'prefix-undo', 'ordinary-retain', 'delete-retype'])('tracks the dismissed trigger across %s', async scenario => {
+        const textarea = document.createElement('textarea');
+        document.body.appendChild(textarea);
+        const searchFunction = vi.fn().mockResolvedValue([{ id: 1, name: 'Alice' }]);
+        const mention = new MentionJS(textarea, { searchFunction, debounceDelay: 0 });
+        const initial = ['shift-prefix', 'prefix-undo'].includes(scenario) ? 'prefix @al'
+            : scenario === 'ambiguous-identical-triggers' ? '@al @al' : '@al';
+        const edit = (start, end, replacement, kind = 'insertText') => {
+            textarea.setSelectionRange(start, end);
+            expect(beforeInput(textarea, kind, replacement).defaultPrevented).toBe(false);
+            textarea.value = textarea.value.slice(0, start) + replacement + textarea.value.slice(end);
+            textarea.setSelectionRange(start + replacement.length, start + replacement.length);
+            textarea.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: kind, data: replacement }));
+        };
+        try {
+            textarea.focus();
+            textarea.value = initial;
+            textarea.setSelectionRange(initial.length, initial.length);
+            input(textarea);
+            await vi.waitFor(() => expect(document.querySelector('.mention-dropdown.active')).not.toBeNull());
+            textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+            searchFunction.mockClear();
+            let query = null;
+            if (scenario === 'shift-prefix') {
+                edit(0, 0, 'X');
+                // A public read synchronizes only actual edits and must not
+                // retire the retained identity at its new coordinates.
+                expect(mention.getMentions()).toEqual([]);
+                edit(textarea.value.length, textarea.value.length, 'i');
+            } else if (scenario === 'new-earlier-token') {
+                edit(0, 0, '@new ');
+                edit(4, 4, 'x');
+                query = 'newx';
+            } else if (scenario === 'same-text-trigger-replacement') {
+                edit(0, 1, '@');
+                query = '';
+            } else if (scenario === 'canceled-replacement') {
+                textarea.setSelectionRange(0, 1);
+                textarea.addEventListener('beforeinput', event => event.preventDefault(), { once: true });
+                expect(beforeInput(textarea, 'insertText', '@').defaultPrevented).toBe(true);
+                textarea.value += 'i';
+                textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+                input(textarea);
+            } else if (scenario === 'ambiguous-identical-triggers') {
+                textarea.value = '@al';
+                textarea.setSelectionRange(3, 3);
+                input(textarea);
+                query = 'al';
+            } else if (scenario === 'prefix-undo') {
+                edit(0, 0, 'X');
+                edit(0, 1, '', 'historyUndo');
+                edit(textarea.value.length, textarea.value.length, 'i');
+            } else if (scenario === 'ordinary-retain') {
+                edit(textarea.value.length, textarea.value.length, 'i');
+            } else {
+                edit(0, 1, '', 'deleteContentForward');
+                edit(0, 0, '@');
+                query = '';
+            }
+            if (query === null) {
+                await new Promise(resolve => setTimeout(resolve, 10));
+                expect(searchFunction).not.toHaveBeenCalled();
+                expect(document.querySelector('.mention-dropdown')).toBeNull();
+            } else {
+                await vi.waitFor(() => expect(searchFunction).toHaveBeenLastCalledWith(query, null));
+                await vi.waitFor(() => expect(document.querySelector('.mention-dropdown.active')).not.toBeNull());
+            }
+            expect(mention.getMentions()).toEqual([]);
+        } finally { mention.destroy(); }
+    });
+
+    it.each(['commit', 'cancel'])('keeps a dismissed trigger through prefix composition %s', async outcome => {
+        const textarea = document.createElement('textarea');
+        document.body.appendChild(textarea);
+        const searchFunction = vi.fn().mockResolvedValue([{ id: 1, name: 'Alice' }]);
+        const mention = new MentionJS(textarea, { searchFunction, debounceDelay: 0 });
+        try {
+            textarea.focus(); textarea.value = 'prefix @al'; textarea.setSelectionRange(10, 10); input(textarea);
+            await vi.waitFor(() => expect(document.querySelector('.mention-dropdown.active')).not.toBeNull());
+            textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+            searchFunction.mockClear();
+            textarea.setSelectionRange(0, 0);
+            textarea.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+            beforeInput(textarea, 'insertCompositionText', 'X');
+            textarea.value = 'Xprefix @al'; textarea.setSelectionRange(1, 1);
+            textarea.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertCompositionText', data: 'X', isComposing: true }));
+            if (outcome === 'cancel') {
+                textarea.setSelectionRange(0, 1); beforeInput(textarea, 'deleteCompositionText');
+                textarea.value = 'prefix @al'; textarea.setSelectionRange(0, 0);
+                textarea.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteCompositionText', isComposing: true }));
+            }
+            textarea.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: outcome === 'commit' ? 'X' : '' }));
+            textarea.setSelectionRange(textarea.value.length, textarea.value.length); beforeInput(textarea, 'insertText', 'i');
+            textarea.value += 'i'; textarea.setSelectionRange(textarea.value.length, textarea.value.length); input(textarea);
+            await new Promise(resolve => setTimeout(resolve, 10));
+            expect(searchFunction).not.toHaveBeenCalled();
+            expect(document.querySelector('.mention-dropdown')).toBeNull();
+        } finally { mention.destroy(); }
+    });
+
+    it('tracks all UTF-16 code units of a dismissed grapheme trigger', async () => {
+        const textarea = document.createElement('textarea');
+        document.body.appendChild(textarea);
+        const searchFunction = vi.fn().mockResolvedValue([{ id: 1, name: 'Alice' }]);
+        const mention = new MentionJS(textarea, { trigger: '💬', searchFunction, debounceDelay: 0 });
+        try {
+            textarea.focus(); textarea.value = 'prefix 💬al'; textarea.setSelectionRange(textarea.value.length, textarea.value.length); input(textarea);
+            await vi.waitFor(() => expect(document.querySelector('.mention-dropdown.active')).not.toBeNull());
+            textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+            searchFunction.mockClear();
+            textarea.setSelectionRange(0, 0); beforeInput(textarea, 'insertText', 'X');
+            textarea.value = 'X' + textarea.value; textarea.setSelectionRange(1, 1); input(textarea);
+            textarea.setSelectionRange(textarea.value.length, textarea.value.length); beforeInput(textarea, 'insertText', 'i');
+            textarea.value += 'i'; textarea.setSelectionRange(textarea.value.length, textarea.value.length); input(textarea);
+            await new Promise(resolve => setTimeout(resolve, 10));
+            expect(searchFunction).not.toHaveBeenCalled();
+            const start = textarea.value.indexOf('💬');
+            textarea.setSelectionRange(start, start + '💬'.length); beforeInput(textarea, 'insertText', '💬');
+            textarea.setSelectionRange(start + '💬'.length, start + '💬'.length); input(textarea);
+            await vi.waitFor(() => expect(searchFunction).toHaveBeenLastCalledWith('', null));
+            await vi.waitFor(() => expect(document.querySelector('.mention-dropdown.active')).not.toBeNull());
+        } finally { mention.destroy(); }
+    });
+
+    it('does not request a dismissed trigger when the caret leaves a different active search', async () => {
+        const textarea = document.createElement('textarea');
+        document.body.appendChild(textarea);
+        const searchFunction = vi.fn().mockResolvedValue([{ id: 1, name: 'Alice' }]);
+        const mention = new MentionJS(textarea, { searchFunction, debounceDelay: 0 });
+        try {
+            textarea.focus(); textarea.value = '@al @bo'; textarea.setSelectionRange(3, 3); input(textarea);
+            await vi.waitFor(() => expect(document.querySelector('.mention-dropdown.active')).not.toBeNull());
+            textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+            textarea.setSelectionRange(7, 7); beforeInput(textarea, 'insertText', 'b');
+            textarea.value += 'b'; textarea.setSelectionRange(8, 8); input(textarea);
+            await vi.waitFor(() => expect(searchFunction).toHaveBeenLastCalledWith('bob', null));
+            await vi.waitFor(() => expect(document.querySelector('.mention-dropdown.active')).not.toBeNull());
+            searchFunction.mockClear();
+            textarea.setSelectionRange(3, 3);
+            document.dispatchEvent(new Event('selectionchange'));
+            await new Promise(resolve => setTimeout(resolve, 10));
+            expect(searchFunction).not.toHaveBeenCalled();
+            expect(document.querySelector('.mention-dropdown')).toBeNull();
+        } finally { mention.destroy(); }
+    });
+
+    it('shifts a dismissed trigger when committing a different preceding token', async () => {
+        const textarea = document.createElement('textarea');
+        document.body.appendChild(textarea);
+        const searchFunction = vi.fn().mockResolvedValue([{ id: 7, name: 'Alice Longer' }]);
+        const mention = new MentionJS(textarea, { searchFunction, debounceDelay: 0 });
+        try {
+            textarea.focus(); textarea.value = '@a @bo'; textarea.setSelectionRange(6, 6); input(textarea);
+            await vi.waitFor(() => expect(document.querySelector('.mention-dropdown.active')).not.toBeNull());
+            textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+            textarea.setSelectionRange(2, 2); beforeInput(textarea, 'insertText', 'l');
+            textarea.value = '@al @bo'; textarea.setSelectionRange(3, 3); input(textarea);
+            await vi.waitFor(() => expect(document.querySelector('.mention-dropdown.active')).not.toBeNull());
+            textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+            expect(textarea.value).toBe('@Alice Longer @bo');
+            expect(mention.getMentions()).toEqual([{ id: 7, name: 'Alice Longer', start: 0, end: 13 }]);
+            searchFunction.mockClear();
+            textarea.setSelectionRange(textarea.value.length, textarea.value.length); beforeInput(textarea, 'insertText', 'b');
+            textarea.value += 'b'; textarea.setSelectionRange(textarea.value.length, textarea.value.length); input(textarea);
+            await new Promise(resolve => setTimeout(resolve, 10));
+            expect(searchFunction).not.toHaveBeenCalled();
+            expect(mention.getMentions()).toEqual([{ id: 7, name: 'Alice Longer', start: 0, end: 13 }]);
+        } finally { mention.destroy(); }
+    });
+
     it('does not restart a dismissed textarea token until the trigger is deleted', async () => {
         const textarea = document.createElement('textarea');
         document.body.appendChild(textarea);

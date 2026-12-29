@@ -1644,6 +1644,74 @@ try {
         }
     }
 
+    // Escape dismisses the specific trigger, not whichever @ later occupies
+    // its original offset. Native edits can shift, overwrite or undo it.
+    for (const scenario of ['shift-prefix', 'new-earlier-token', 'replace-trigger', 'retain', 'delete-retype', 'prefix-undo', 'caret-return']) {
+        await request(base + '/url', 'POST', { url: fixtureUrl });
+        await execute(`
+            const host = document.getElementById('textarea');
+            host.value = ['shift-prefix', 'prefix-undo'].includes(arguments[0]) ? 'prefix @al' : arguments[0] === 'caret-return' ? '@al @bo' : '@al';
+            host.focus(); const position = arguments[0] === 'caret-return' ? 3 : host.value.length;
+            host.setSelectionRange(position, position);
+            const state = window.__dismissed = { host, queries: [], inputs: [] };
+            state.instance = new MentionJS(host, { debounceDelay: 0,
+                searchFunction: async query => { state.queries.push(query); return [{ id: 1, name: 'Alice' }]; } });
+            for (const type of ['beforeinput', 'input']) host.addEventListener(type, event =>
+                state.inputs.push({ type, trusted: event.isTrusted, kind: event.inputType,
+                    value: host.value, start: host.selectionStart, end: host.selectionEnd }));
+            host.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'l' }));
+        `, [scenario]);
+        try {
+            await waitFor(() => execute("return !!document.querySelector('.mention-dropdown.active')"), Boolean, 'Dismissed trigger fixture did not open');
+            await sendKeys('\uE00C'); // Escape
+            await execute('window.__dismissed.queries.length = 0; window.__dismissed.inputs.length = 0;');
+            let expectedQuery = null, expectedValue;
+            if (scenario === 'shift-prefix') {
+                await sendKeys('\uE011X\uE010i'); // Home, X, End, i
+                expectedValue = 'Xprefix @ali';
+            } else if (scenario === 'new-earlier-token') {
+                await sendKeys('\uE011@new ');
+                await sendKeys('\uE011\uE014\uE014\uE014\uE014x');
+                expectedQuery = 'newx'; expectedValue = '@newx @al';
+            } else if (scenario === 'replace-trigger') {
+                await sendKeys('\uE011\uE008\uE014\uE000@');
+                expectedQuery = ''; expectedValue = '@al';
+            } else if (scenario === 'retain') {
+                await sendKeys('i'); expectedValue = '@ali';
+            } else if (scenario === 'delete-retype') {
+                await sendKeys('\uE011\uE017@'); // Home, Delete, @
+                expectedQuery = ''; expectedValue = '@al';
+            } else if (scenario === 'caret-return') {
+                await sendKeys('\uE010b');
+                await waitFor(() => execute("return window.__dismissed.queries.at(-1) === 'bob' && !!document.querySelector('.mention-dropdown.active')"), Boolean, 'Other token did not open');
+                await execute('window.__dismissed.queries.length = 0; window.__dismissed.host.setSelectionRange(3, 3);');
+                expectedValue = '@al @bob';
+            } else {
+                await sendKeys('\uE011X');
+                await sendKeys('\uE009z\uE000'); // Control+Z
+                await sendKeys('\uE010i'); expectedValue = 'prefix @ali';
+            }
+            const read = () => execute(`
+                const s = window.__dismissed;
+                return { value: s.host.value, queries: s.queries.slice(), inputs: s.inputs.slice(),
+                    active: !!document.querySelector('.mention-dropdown.active'), mentions: s.instance.getMentions() };
+            `);
+            if (expectedQuery !== null) {
+                await waitFor(read, state => state.active && state.queries.at(-1) === expectedQuery,
+                    'New trigger was suppressed (' + scenario + ')');
+            } else {
+                // Allow the zero-delay search task to run, if the retired
+                // token was incorrectly reopened.
+                await sleep(120);
+                const state = await read();
+                assert(!state.queries.length && !state.active, 'Dismissed trigger restarted: ' + JSON.stringify({ scenario, state }));
+            }
+            const state = await read();
+            assert(state.value === expectedValue && state.inputs.some(event => event.trusted && event.type === 'input') && !state.mentions.length,
+                'Native trigger identity edit did not match the fixture: ' + JSON.stringify({ scenario, state }));
+        } finally { await execute('window.__dismissed.instance.destroy(); delete window.__dismissed;'); }
+    }
+
     // Native Undo/Redo is exercised with actual browser keyboard input,
     // not with a deprecated editing command or a monkey-patched method.
     await request(base + '/url', 'POST', { url: fixtureUrl });

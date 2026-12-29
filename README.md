@@ -146,6 +146,8 @@ If the current page is too short to scroll, a deliberate downward mouse-wheel ac
 
 Empty-string queries (`query === ''`) are executed immediately (no debounce) to show the initial list when the trigger character is typed.
 
+During textarea editing, Escape dismisses the original trigger while edits preserve it. Removing or replacing that trigger allows a new eligible search.
+
 Contenteditable searches accept spaces by default. Textarea searches end at whitespace. Set `allowSpacesInQuery` to override either default. The rich editor sends non-breaking spaces as ordinary spaces. Line breaks and tabs end the query.
 
 `context.signal` is aborted when an in-flight request is superseded, the dropdown closes, or the instance is destroyed. Declare all three callback parameters or enable `provideSearchContext` to receive the signal with default or rest parameters.
