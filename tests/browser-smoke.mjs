@@ -2343,7 +2343,8 @@ try {
                         focused: document.activeElement === host, calls: window.__calls};
                 `);
                 const fits = (state, above) => state && state.top >= 9 && state.bottom <= state.viewport - 9 &&
-                    (above ? state.bottom <= state.hostTop + 10 : state.top >= state.hostTop + 15);
+                    (above ? state.bottom >= state.hostTop - 2 && state.bottom <= state.hostTop + 10
+                        : state.top >= state.hostTop + 15 && state.top <= state.hostTop + 35);
                 const before = await waitFor(readGeometry, state => fits(state, initialAbove) &&
                     state.count === 2 && state.selected === '0', 'Initial pagination dropdown not anchored');
                 await sendKeys('\uE015'); // ArrowDown requests the next page.
@@ -2354,7 +2355,9 @@ try {
                 await execute('window.__finishPage()');
                 const after = await waitFor(readGeometry, state => fits(state, fail ? initialAbove : grownAbove) &&
                     !state.loading && state.count === (fail ? 2 : 8) &&
-                    state.selected === '1', 'Settled page escaped its anchor');
+                    state.selected === '1' && (!fail ||
+                        (Math.abs(state.top - before.top) < 2 && Math.abs(state.bottom - before.bottom) < 2)),
+                    'Settled page escaped its anchor');
                 assert(after.calls.length === 2 && after.focused && after.selectedVisible,
                     'Page reposition interfered with selection: ' + JSON.stringify(after));
                 if (fail) {
