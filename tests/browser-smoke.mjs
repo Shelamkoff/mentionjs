@@ -2064,6 +2064,106 @@ try {
         }
     }
 
+    // The full token participates in wrapping and bidi layout. Compare the
+    // dropdown with a native full-text Range, and first verify that the actual
+    // textarea's native pointer hit at that glyph identifies its trigger.
+    await request(base + '/url', 'POST', { url: fixtureUrl });
+    const textareaAnchorCases = [
+        { label: 'plain control', width: 260, sizing: 'content-box', border: 2 },
+        { label: 'thick border-box', width: 260, sizing: 'border-box', border: 12 },
+        { label: 'wrap whole token', width: 180, sizing: 'content-box', border: 2 },
+        { label: 'border-box wrap', width: 232, sizing: 'border-box', border: 12 },
+        { label: 'scaled ancestor', width: 260, sizing: 'content-box', border: 2, scale: '.65,1.3' },
+        { label: 'zoomed ancestor', width: 260, sizing: 'content-box', border: 2, zoom: '.8' },
+        { label: 'RTL mixed text', width: 260, sizing: 'content-box', border: 6, direction: 'rtl' },
+        { label: 'nowrap horizontal scroll', width: 160, sizing: 'content-box', border: 3, nowrap: true },
+        { label: 'wrapped vertical scroll', width: 180, sizing: 'content-box', border: 3, verticalScroll: true },
+    ];
+    for (const scenario of textareaAnchorCases) {
+        const anchor = await execute(`
+            const scenario = arguments[0];
+            const wrapper = document.createElement('div');
+            wrapper.style.cssText = 'position:absolute;left:100px;top:80px;transform-origin:top left';
+            if (scenario.scale) wrapper.style.transform = 'scale(' + scenario.scale + ')';
+            if (scenario.zoom) wrapper.style.zoom = scenario.zoom;
+            const host = document.createElement('textarea');
+            const reference = document.createElement('div');
+            const css = 'display:block;position:absolute;left:0;top:0;width:' + scenario.width +
+                'px;height:' + (scenario.verticalScroll ? 90 : 150) + 'px;box-sizing:' + scenario.sizing +
+                ';font:20px/32px monospace;letter-spacing:0;word-spacing:0;padding:13px 15px;border:' +
+                scenario.border + 'px solid black;margin:0;text-align:start;direction:' +
+                (scenario.direction || 'ltr') + ';resize:none;white-space:' + (scenario.nowrap ? 'pre' : 'pre-wrap') +
+                ';overflow-wrap:break-word;overflow:' + (scenario.nowrap || scenario.verticalScroll ? 'auto' : 'hidden');
+            host.style.cssText = css;
+            reference.style.cssText = css + ';visibility:hidden;pointer-events:none';
+            if (scenario.nowrap) host.wrap = 'off';
+            const value = scenario.direction === 'rtl' ? 'אאאאאאאאאא @alice' : scenario.nowrap
+                ? 'abcdefghij abcdefghij @alice' : scenario.verticalScroll
+                    ? ['first line', 'second line', 'third line', 'abcdefghij @alice'].join(String.fromCharCode(10)) : 'abcdefghij @alice';
+            host.value = reference.textContent = value;
+            wrapper.append(host, reference);
+            document.body.append(wrapper);
+            if (scenario.nowrap) host.scrollLeft = host.scrollWidth - host.clientWidth;
+            if (scenario.verticalScroll) host.scrollTop = host.scrollHeight - host.clientHeight;
+            const offset = value.indexOf('@');
+            const readAnchor = () => {
+                // Match the native scroll position before reading the independently laid out glyph.
+                reference.scrollLeft = host.scrollLeft;
+                reference.scrollTop = host.scrollTop;
+                const range = document.createRange();
+                range.setStart(reference.firstChild, offset);
+                range.setEnd(reference.firstChild, offset + 1);
+                const glyph = range.getBoundingClientRect();
+                return { left: glyph.left, top: glyph.top, right: glyph.right, bottom: glyph.bottom,
+                    offset, scrollLeft: host.scrollLeft, scrollTop: host.scrollTop,
+                    hostWidth: host.clientWidth, referenceWidth: reference.clientWidth };
+            };
+            window.__anchorFixture = { wrapper, host, readAnchor };
+            return readAnchor();
+        `, [scenario]);
+        try {
+            assert(Math.abs(anchor.hostWidth - anchor.referenceWidth) <= 1,
+                'Independent textarea reference width differs: ' + JSON.stringify({ scenario, anchor }));
+            assert(!scenario.nowrap || anchor.scrollLeft > 0, 'Horizontal scroll fixture did not scroll');
+            assert(!scenario.verticalScroll || anchor.scrollTop > 0, 'Vertical scroll fixture did not scroll');
+            const x = Math.round(anchor.left + (anchor.right - anchor.left) * .2);
+            const y = Math.round((anchor.top + anchor.bottom) / 2);
+            await request(base + '/actions', 'POST', { actions: [{ type: 'pointer', id: 'mouse',
+                parameters: { pointerType: 'mouse' }, actions: [
+                    { type: 'pointerMove', origin: 'viewport', duration: 0, x, y },
+                    { type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 },
+                ] }] });
+            const native = await execute('return window.__anchorFixture.host.selectionStart;');
+            assert(native === anchor.offset || native === anchor.offset + 1,
+                'Native textarea click did not identify trigger: ' + JSON.stringify({ scenario, anchor, native }));
+            await execute(`
+                const { host } = window.__anchorFixture;
+                host.focus();
+                host.setSelectionRange(host.value.length, host.value.length);
+                host.scrollLeft = arguments[0];
+                host.scrollTop = arguments[1];
+                window.__instance = new MentionJS(host, { debounceDelay: 0,
+                    searchFunction: async () => [{ id: 1, name: 'Alice' }] });
+                host.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'e' }));
+            `, [anchor.scrollLeft, anchor.scrollTop]);
+            const geometry = await waitFor(() => execute(`
+                const list = document.querySelector('.mention-dropdown.active');
+                if (!list || getComputedStyle(list).opacity !== '1') return null;
+                const rect = list.getBoundingClientRect();
+                return { left: rect.left, top: rect.top, anchor: window.__anchorFixture.readAnchor() };
+            `), Boolean, 'Textarea anchor dropdown did not open: ' + scenario.label);
+            assert(Math.abs(geometry.left - geometry.anchor.left) < 3 &&
+                Math.abs(geometry.top - geometry.anchor.bottom) < 3,
+                'Textarea dropdown is not at the rendered trigger (' + scenario.label + '): ' + JSON.stringify(geometry));
+        } finally {
+            await execute(`
+                window.__instance?.destroy();
+                window.__anchorFixture.wrapper.remove();
+                delete window.__anchorFixture;
+            `);
+        }
+    }
+
     await execute('window.__browserSmokePassed = true; return true;');
     console.log(`MentionJS ${BROWSER} ${BUNDLE} smoke tests passed`);
 } catch (error) {

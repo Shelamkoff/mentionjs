@@ -2710,7 +2710,7 @@
 
                 const el = this._el;
                 const cursorPos = tokenStart !== null ? tokenStart : el.selectionStart;
-                const textBeforeCursor = el.value.substring(0, cursorPos);
+                const value = el.value;
                 const cs = window.getComputedStyle(el);
 
                 const mirror = document.createElement('div');
@@ -2719,13 +2719,16 @@
                     'lineHeight', 'letterSpacing', 'wordSpacing', 'textTransform',
                     'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
                     'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth',
-                    'boxSizing', 'direction', 'textAlign', 'tabSize', 'overflowWrap', 'wordBreak',
+                    'boxSizing', 'direction', 'unicodeBidi', 'textAlign', 'textIndent', 'tabSize',
+                    'whiteSpace', 'overflowWrap', 'wordBreak',
                 ];
                 copyProps.forEach((p) => { mirror.style[p] = cs[p]; });
                 mirror.style.position = 'absolute';
                 mirror.style.visibility = 'hidden';
                 mirror.style.top = '0';
                 mirror.style.left = '0';
+                mirror.style.borderStyle = 'solid';
+                mirror.style.borderColor = 'transparent';
                 // Exclude the real textarea's vertical scrollbar from line wrapping.
                 const borderLeft = parseFloat(cs.borderLeftWidth) || 0;
                 const borderRight = parseFloat(cs.borderRightWidth) || 0;
@@ -2735,29 +2738,46 @@
                     ? el.clientWidth + borderLeft + borderRight
                     : el.clientWidth - paddingLeft - paddingRight;
                 mirror.style.width = Math.max(0, mirrorWidth) + 'px';
-                mirror.style.whiteSpace = 'pre-wrap';
-                mirror.style.wordWrap = 'break-word';
                 mirror.style.overflow = 'hidden';
-                mirror.textContent = textBeforeCursor;
 
-                const marker = document.createElement('span');
-                marker.textContent = '\u200b';
-                mirror.appendChild(marker);
+                // Layout the entire text, not just the prefix before the trigger.
+                // The rest of the token can move the trigger to the next line,
+                // and surrounding text determines its visual bidi position.
+                mirror.textContent = value;
                 document.body.appendChild(mirror);
+                let elRect, mirrorRect, markerRect;
+                try {
+                    elRect = el.getBoundingClientRect();
+                    mirrorRect = mirror.getBoundingClientRect();
+                    if (mirror.firstChild) {
+                        const range = document.createRange();
+                        const start = Math.min(value.length, cursorPos);
+                        range.setStart(mirror.firstChild, start);
+                        range.setEnd(mirror.firstChild, Math.min(value.length, start + this._opts.trigger.length));
+                        // Some non-rendering DOM implementations have no Range geometry.
+                        markerRect = range.getClientRects?.()[0] || range.getBoundingClientRect?.();
+                    }
+                } finally {
+                    mirror.remove();
+                }
+                if (this._ui.el !== dropdown || this._mentionStart !== tokenStart) return;
+                markerRect ||= mirrorRect;
 
-                const elRect = el.getBoundingClientRect();
-                const markerRect = marker.getBoundingClientRect();
-                const mirrorRect = mirror.getBoundingClientRect();
-                document.body.removeChild(mirror);
-
-                const lineHeight = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.4;
-                const relX = markerRect.left - mirrorRect.left - el.scrollLeft;
-                const relY = markerRect.top - mirrorRect.top - el.scrollTop;
+                // The mirror is in CSS layout pixels; the textarea's bounds
+                // are in viewport pixels, including positive axis-aligned
+                // ancestor scaling and CSS zoom. Scroll offsets are in layout pixels.
+                const scaleX = el.offsetWidth ? elRect.width / el.offsetWidth : 1;
+                const scaleY = el.offsetHeight ? elRect.height / el.offsetHeight : 1;
+                const scrollbarLeft = Math.max(0, el.clientLeft - Math.round(borderLeft));
+                const relX = markerRect.left - mirrorRect.left + scrollbarLeft - el.scrollLeft;
+                const relY = markerRect.bottom - mirrorRect.top - el.scrollTop;
+                const lineHeight = (markerRect.height || parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.4 || 20) * scaleY;
+                const cursorY = elRect.top + relY * scaleY;
 
                 this._ui.positionRaw({
-                    top: elRect.top + relY + lineHeight + window.scrollY,
-                    left: elRect.left + relX + window.scrollX,
-                    cursorY: elRect.top + relY + lineHeight,
+                    top: cursorY + window.scrollY,
+                    left: elRect.left + relX * scaleX + window.scrollX,
+                    cursorY,
                     lineHeight,
                 });
             });

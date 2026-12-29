@@ -88,6 +88,11 @@ const m = new MentionJS(element, options);
 
 Use a `<textarea>` or `contenteditable="true"` element in the light DOM of the document that loaded MentionJS. Load the library inside an iframe to use it with an editor in that frame. Each editor has one active instance.
 
+For textareas, the suggestions anchor to the rendered trigger, including text
+wrapping, borders, scrolling and positive axis-aligned scaling or CSS zoom of
+the editor or its host. Rotated or skewed editor layouts are not supported.
+
+
 ## Options
 
 | Option | Type | Default | Description |
