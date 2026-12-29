@@ -1277,12 +1277,50 @@
             this._h.reposition = () => this._repositionDropdown();
             document.addEventListener('scroll', this._h.reposition, { passive: true, capture: true });
             window.addEventListener('resize', this._h.reposition, { passive: true });
+
+            // Resizing an editor can change its wrapped trigger without a
+            // window resize or scroll. Observe its content box only while
+            // this dropdown owns positioning; the existing listeners are
+            // the fallback in browsers without ResizeObserver.
+            const dropdown = this._ui.el;
+            if (!dropdown || typeof window.ResizeObserver !== 'function') return;
+            const binding = { observer: null };
+            this._h.editorResize = binding;
+            try {
+                binding.observer = new window.ResizeObserver(() => {
+                    if (this._h.editorResize !== binding || this._destroyed ||
+                        this._ui.el !== dropdown || !dropdown.classList.contains('active') ||
+                        !this._el.isConnected) return;
+                    this._repositionDropdown();
+                });
+                if (this._h.editorResize === binding) binding.observer.observe(this._el);
+                // A synchronous polyfill may finish registration after the
+                // host has already closed or destroyed this instance.
+                if (this._h.editorResize !== binding) this._disconnectEditorResize(binding.observer);
+            } catch (error) {
+                if (this._h.editorResize === binding) this._h.editorResize = null;
+                this._disconnectEditorResize(binding.observer);
+                warnSafely('MentionJS: editor resize observation failed', error);
+            }
+        }
+
+        _disconnectEditorResize(observer) {
+            try { observer?.disconnect(); }
+            catch (error) { warnSafely('MentionJS: editor resize cleanup failed', error); }
         }
 
         _unbindScrollResize() {
-            if (this._h.reposition) {
-                document.removeEventListener('scroll', this._h.reposition, true);
-                window.removeEventListener('resize', this._h.reposition);
+            const binding = this._h.editorResize;
+            this._h.editorResize = null;
+            const reposition = this._h.reposition;
+            this._h.reposition = null;
+            try {
+                if (reposition) {
+                    document.removeEventListener('scroll', reposition, true);
+                    window.removeEventListener('resize', reposition);
+                }
+            } finally {
+                this._disconnectEditorResize(binding?.observer);
             }
         }
 
@@ -2835,9 +2873,10 @@
 
             const isNew = !this._ui.el;
             if (isNew) {
-                this._ui.mount(this._isTextarea ? 'textarea' : 'contenteditable');
+                const mounted = this._ui.mount(this._isTextarea ? 'textarea' : 'contenteditable');
                 this._bindDropdownEvents();
                 this._bindScrollResize();
+                if (this._destroyed || this._ui.el !== mounted) return;
                 this._bindSelectionChange();
             }
 

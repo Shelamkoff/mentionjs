@@ -3035,6 +3035,113 @@ try {
         }
     }
 
+    // A resize of the editing host can wrap the trigger without a scroll,
+    // window resize, input or selection change. Measure the live glyph and
+    // use the actual textarea resize grip in both directions.
+    for (const sizing of ['content-box', 'border-box']) {
+        await execute(`
+            const sizing = arguments[0];
+            const host = document.createElement('textarea');
+            host.style.cssText = 'display:block;position:absolute;left:40px;top:80px;width:180px;height:120px;' +
+                'font:20px/26px monospace;white-space:pre-wrap;overflow-wrap:break-word;padding:4px;' +
+                'border:2px solid black;resize:both;overflow:auto;box-sizing:' + sizing;
+            document.body.append(host);
+            host.value = 'abcdefghijk @alice';
+            host.focus(); host.setSelectionRange(host.value.length, host.value.length);
+            const state = window.__resizeAnchor = { host, queries: [] };
+            state.instance = new MentionJS(host, { debounceDelay: 0,
+                searchFunction: async query => { state.queries.push(query); return [{ id: 1, name: 'Alice' }]; } });
+            state.read = () => {
+                const rect = host.getBoundingClientRect();
+                const reference = document.createElement('div');
+                reference.style.cssText = 'position:fixed;visibility:hidden;left:' + rect.left + 'px;top:' + rect.top +
+                    'px;width:' + (host.clientWidth - 8) + 'px;box-sizing:content-box;font:20px/26px monospace;' +
+                    'white-space:pre-wrap;overflow-wrap:break-word;padding:4px;border:2px solid transparent';
+                reference.textContent = host.value;
+                document.body.append(reference);
+                const range = document.createRange(), start = host.value.indexOf('@');
+                range.setStart(reference.firstChild, start); range.setEnd(reference.firstChild, start + 1);
+                const glyph = range.getBoundingClientRect(); reference.remove();
+                const list = document.querySelector('.mention-dropdown.active');
+                const dropdown = list?.getBoundingClientRect();
+                return { width: rect.width, right: rect.right, bottom: rect.bottom, glyphLeft: glyph.left,
+                    glyphBottom: glyph.bottom, listLeft: dropdown?.left, listTop: dropdown?.top,
+                    selection: [host.selectionStart, host.selectionEnd], queries: state.queries.slice(),
+                    focus: document.activeElement === host };
+            };
+            host.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'e' }));
+        `, [sizing]);
+        const measure = () => execute('return window.__resizeAnchor.read()');
+        const aligned = state => Math.abs(state.glyphLeft - state.listLeft) < 3 && Math.abs(state.glyphBottom - state.listTop) < 3;
+        try {
+            const before = await waitFor(measure, aligned, 'Initial resize fixture was not anchored');
+            const dragGrip = async (position, delta) => {
+                const x = Math.round(position.right - 4), y = Math.round(position.bottom - 4);
+                await request(base + '/actions', 'POST', { actions: [{ type: 'pointer', id: 'mouse',
+                    parameters: { pointerType: 'mouse' }, actions: [
+                        { type: 'pointerMove', origin: 'viewport', duration: 0, x, y },
+                        { type: 'pointerDown', button: 0 },
+                        { type: 'pointerMove', origin: 'viewport', duration: 200, x: x + delta, y },
+                        { type: 'pointerUp', button: 0 },
+                    ] }] });
+            };
+            await dragGrip(before, 154);
+            const widened = await waitFor(measure, state => state.width > before.width + 100 && aligned(state),
+                'Textarea dropdown did not follow native widening (' + sizing + ')');
+            assert(widened.glyphBottom < before.glyphBottom - 15 && widened.glyphLeft > before.glyphLeft + 100,
+                'Native resizing fixture did not change the rendered line of the trigger');
+            await dragGrip(widened, -154);
+            const narrowed = await waitFor(measure, state => state.width < widened.width - 100 && aligned(state),
+                'Textarea dropdown did not follow native narrowing (' + sizing + ')');
+            assert(narrowed.glyphBottom > widened.glyphBottom + 15 && narrowed.focus &&
+                JSON.stringify(narrowed.selection) === JSON.stringify(before.selection) &&
+                JSON.stringify(narrowed.queries) === JSON.stringify(before.queries),
+                'Resizing changed the token or performed a new search: ' + JSON.stringify(narrowed));
+            await sendKeys('\uE007');
+            assert((await execute('return window.__resizeAnchor.instance.getMentions()')).length === 1,
+                'Resizing changed the selected mention');
+        } finally {
+            await execute('window.__resizeAnchor.instance.destroy(); window.__resizeAnchor.host.remove(); delete window.__resizeAnchor;');
+        }
+    }
+
+    // The rich editor uses the same owned resize notification, but its
+    // anchor is the live active mention span instead of a text mirror.
+    await execute(`
+        const host = document.createElement('div'); host.contentEditable = 'true';
+        host.style.cssText = 'position:absolute;left:40px;top:80px;width:180px;height:120px;' +
+            'font:20px/26px monospace;white-space:pre-wrap;overflow-wrap:break-word;padding:4px;border:2px solid black';
+        host.textContent = 'abcdefghijk '; document.body.append(host); host.focus();
+        window.getSelection().collapse(host.firstChild, host.firstChild.length);
+        const state = window.__resizeRich = { host, queries: [] };
+        state.instance = new MentionJS(host, { debounceDelay: 0,
+            searchFunction: async query => { state.queries.push(query); return [{ id: 1, name: 'Alice' }]; } });
+    `);
+    try {
+        await sendKeys('@alice');
+        const measure = () => execute(`
+            const state = window.__resizeRich, span = state.host.querySelector('span.mention.active');
+            const list = document.querySelector('.mention-dropdown.active');
+            if (!span || !list) return null;
+            const anchor = span.getBoundingClientRect(), dropdown = list.getBoundingClientRect();
+            const selection = window.getSelection();
+            return { left: anchor.left, bottom: anchor.bottom, listLeft: dropdown.left, listTop: dropdown.top,
+                width: state.host.getBoundingClientRect().width, queries: state.queries.slice(),
+                text: state.host.textContent, offset: selection.anchorOffset, focus: document.activeElement === state.host };
+        `);
+        const aligned = state => state && Math.abs(state.left - state.listLeft) < 3 && Math.abs(state.bottom - state.listTop) < 3;
+        const before = await waitFor(measure, state => aligned(state) && state.queries.at(-1) === 'alice', 'Rich resize fixture did not open');
+        await execute("window.__resizeRich.host.style.width = '330px'");
+        const after = await waitFor(measure, state => aligned(state) && state.width > before.width + 100, 'Rich dropdown did not follow host resizing');
+        assert(after.left > before.left + 100 && after.bottom < before.bottom - 15 && after.focus &&
+            after.text === before.text && after.offset === before.offset && JSON.stringify(after.queries) === JSON.stringify(before.queries),
+            'Rich resizing changed the active selection or search: ' + JSON.stringify({ before, after }));
+        await sendKeys('\uE007');
+        assert((await execute('return window.__resizeRich.instance.getMentions()')).length === 1, 'Rich resizing changed selection');
+    } finally {
+        await execute('window.__resizeRich.instance.destroy(); window.__resizeRich.host.remove(); delete window.__resizeRich;');
+    }
+
     // A native selection or programmatic input callback may replace the
     // instance on the same host. Retired cleanup must not reconcile the
     // replacement's tokens; live callbacks still invalidate edited tokens.

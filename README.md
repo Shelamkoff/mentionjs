@@ -91,6 +91,8 @@ Use a `<textarea>` or `contenteditable="true"` element in the light DOM of the d
 For textareas, the suggestions anchor to the rendered trigger, including text
 wrapping, borders, scrolling and positive axis-aligned scaling or CSS zoom of
 the editor or its host. Rotated or skewed editor layouts are not supported.
+While suggestions are open, editor resizing also repositions the list when
+`ResizeObserver` is available; scroll and window resize handling remain the fallback.
 
 
 ## Options

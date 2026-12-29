@@ -1433,3 +1433,110 @@ describe('textarea deletion range redirected by a host listener', () => {
         expect(inspected).toEqual([[survivor]]);
     });
 });
+
+it.each(['textarea', 'contenteditable'])('owns editor resize observation only for the current %s dropdown', async mode => {
+    const observers = [];
+    class ResizeObserver {
+        constructor(callback) { this.callback = callback; this.observe = vi.fn(); this.disconnect = vi.fn(); observers.push(this); }
+        deliver() { this.callback([{ target: host }], this); }
+    }
+    vi.stubGlobal('ResizeObserver', ResizeObserver);
+    const host = makeHost(mode);
+    const searchFunction = vi.fn(async () => [{ id: 1, name: 'Alice' }]);
+    const nextFrame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    let left = 120;
+    const bounds = () => ({ left, top: 50, right: left + 180, bottom: 76, width: 180, height: 26 });
+    const anchor = () => mode === 'textarea' ? host : host.querySelector('span.mention.active');
+    const open = async () => {
+        host.focus();
+        typeTrigger(host);
+        await vi.waitFor(() => expect(document.querySelector('.mention-dropdown.active')).not.toBeNull());
+        vi.spyOn(anchor(), 'getBoundingClientRect').mockImplementation(bounds);
+        const dropdown = document.querySelector('.mention-dropdown.active');
+        // JSDOM has no layout; model the list's already assigned CSS box.
+        vi.spyOn(dropdown, 'getBoundingClientRect').mockImplementation(() => {
+            const x = parseFloat(dropdown.style.left) || 0, y = parseFloat(dropdown.style.top) || 0;
+            return { left: x, top: y, right: x + 220, bottom: y + 56, width: 220, height: 56 };
+        });
+        return dropdown;
+    };
+    try {
+        instance = new MentionJS(host, { debounceDelay: 0, searchFunction });
+        const first = await open();
+        expect(observers).toHaveLength(1);
+        expect(observers[0].observe).toHaveBeenCalledWith(host);
+        observers[0].deliver();
+        await vi.waitFor(() => expect(first.style.left).toBe('120px'));
+        expect(searchFunction).toHaveBeenCalledTimes(1);
+        host.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        expect(observers[0].disconnect).toHaveBeenCalledTimes(1);
+        expect(first.isConnected).toBe(false);
+        instance.clear();
+        const second = await open();
+        expect(observers).toHaveLength(2);
+        observers[1].deliver();
+        await vi.waitFor(() => expect(second.style.left).toBe('120px'));
+        left = 180;
+        observers[0].deliver();
+        await nextFrame();
+        expect(second.style.left).toBe('120px');
+        observers[1].deliver();
+        await vi.waitFor(() => expect(second.style.left).toBe('180px'));
+        expect(searchFunction).toHaveBeenCalledTimes(2);
+        instance.destroy();
+        expect(observers[1].disconnect).toHaveBeenCalledTimes(1);
+        observers[1].deliver();
+        expect(document.querySelector('.mention-dropdown')).toBeNull();
+    } finally {
+        instance?.destroy();
+        instance = null;
+        vi.unstubAllGlobals();
+        vi.restoreAllMocks();
+    }
+});
+
+it.each(['constructor', 'observe'])('keeps the existing positioning fallback if ResizeObserver %s fails', async phase => {
+    const disconnect = vi.fn();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.stubGlobal('ResizeObserver', class {
+        constructor() { if (phase === 'constructor') throw Error('unavailable'); }
+        observe() { throw Error('unavailable'); }
+        disconnect() { disconnect(); }
+    });
+    try {
+        const host = makeHost('textarea');
+        instance = new MentionJS(host, { debounceDelay: 0, searchFunction: async () => [{ id: 1, name: 'Alice' }] });
+        typeTrigger(host);
+        await vi.waitFor(() => expect(document.querySelector('.mention-dropdown.active')).not.toBeNull());
+        expect(disconnect).toHaveBeenCalledTimes(phase === 'observe' ? 1 : 0);
+        host.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        expect(instance.getMentions()).toHaveLength(1);
+        expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+        instance?.destroy();
+        instance = null;
+        vi.unstubAllGlobals();
+        vi.restoreAllMocks();
+    }
+});
+
+it('disconnects even a late resize registration during reentrant editor destruction', async () => {
+    let live = false;
+    const disconnect = vi.fn(() => { live = false; });
+    vi.stubGlobal('ResizeObserver', class {
+        observe() { instance.destroy(); live = true; }
+        disconnect() { disconnect(); }
+    });
+    try {
+        const host = makeHost('textarea');
+        instance = new MentionJS(host, { debounceDelay: 0, searchFunction: async () => [{ id: 1, name: 'Alice' }] });
+        typeTrigger(host);
+        await vi.waitFor(() => expect(disconnect).toHaveBeenCalledTimes(2));
+        expect(live).toBe(false);
+        expect(document.querySelector('.mention-dropdown')).toBeNull();
+    } finally {
+        instance?.destroy();
+        instance = null;
+        vi.unstubAllGlobals();
+    }
+});
