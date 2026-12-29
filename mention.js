@@ -2880,16 +2880,16 @@
         push(mentionData) {
             this._assertAlive();
 
-            if (
-                !mentionData ||
-                typeof mentionData !== 'object' ||
-                (typeof mentionData.id !== 'string' &&
-                 (typeof mentionData.id !== 'number' || !Number.isFinite(mentionData.id))) ||
-                typeof mentionData.name !== 'string'
-            ) {
+            const id = mentionData && typeof mentionData === 'object'
+                ? mentionData.id : undefined;
+            const validId = typeof id === 'string' || Number.isFinite(id);
+            const name = validId ? mentionData.name : undefined;
+            if (typeof name !== 'string') {
                 throw new Error('MentionJS: push() requires { id: string|number, name: string }');
             }
 
+            // Reading an accessor may hand the host to another instance.
+            if (this._destroyed) return;
             if (this._ui.el || this._mentionStart !== null || this._mentionSpan) {
                 this._closeDropdown();
                 // Cancelling search can synchronously hand the host to another instance.
@@ -2900,7 +2900,7 @@
             if (this._isTextarea) {
                 this._textareaMentions.sync(this._el.value);
                 const text = this._el.value;
-                const mentionText = this._opts.trigger + mentionData.name;
+                const mentionText = this._opts.trigger + name;
                 const hasCaret = this._isHostFocused();
                 const start = hasCaret ? (this._el.selectionStart ?? text.length) : text.length;
                 const end = hasCaret ? (this._el.selectionEnd ?? start) : start;
@@ -2915,8 +2915,8 @@
                     end,
                     insertion.length,
                     {
-                        id: mentionData.id,
-                        name: mentionData.name,
+                        id,
+                        name,
                         start,
                         end: start + mentionText.length,
                     }
@@ -2976,9 +2976,9 @@
 
                 const span = createElement('span', 'mention');
                 span.dataset.mentionjsToken = 'true';
-                span.dataset.mentionId = String(mentionData.id);
-                span.dataset.mentionName = mentionData.name;
-                span.textContent = this._opts.trigger + mentionData.name;
+                span.dataset.mentionId = String(id);
+                span.dataset.mentionName = name;
+                span.textContent = this._opts.trigger + name;
                 if (range) {
                     range.deleteContents();
                     range.insertNode(span);
@@ -3000,7 +3000,7 @@
 
             this._notifyProgrammaticChange(
                 'insertReplacementText',
-                this._opts.trigger + mentionData.name
+                this._opts.trigger + name
             );
         }
 

@@ -647,3 +647,42 @@ it.each(['textarea', 'contenteditable'])('clear emits no stale input when abort 
 
     expect(input).not.toHaveBeenCalled();
 });
+
+it.each(['textarea', 'contenteditable'])('push uses the validated mention even if abort mutates the input record in %s', mode => {
+    const host = makeHost(mode);
+    const record = { id: 'alice', name: 'Alice' };
+    instance = new MentionJS(host, {
+        searchFunction(query, next, { signal }) {
+            signal.addEventListener('abort', () => {
+                record.id = 'bob';
+                record.name = 'Bob';
+            });
+            return new Promise(() => {});
+        },
+    });
+    typeTrigger(host);
+    instance.push(record);
+    expect(record.name).toBe('Bob');
+    const alice = { id: 'alice', name: 'Alice' };
+    expect(instance.getMentions()).toEqual([
+        mode === 'textarea' ? { ...alice, start: 1, end: 7 } : alice,
+    ]);
+    expect(mode === 'textarea' ? host.value : host.textContent).toContain('@Alice');
+});
+
+it.each(['textarea', 'contenteditable'])('push stops when reading the mention replaces the %s instance', mode => {
+    const host = makeHost(mode);
+    instance = new MentionJS(host);
+    instance.push({
+        id: 1,
+        get name() {
+            instance.destroy();
+            instance = new MentionJS(host);
+            instance.push({ id: 2, name: 'New' });
+            return 'Stale';
+        },
+    });
+
+    expect((mode === 'textarea' ? host.value : host.textContent).trim()).toBe('@New');
+    expect(instance.getMentions().map(item => item.name)).toEqual(['New']);
+});
