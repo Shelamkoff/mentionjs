@@ -3064,10 +3064,9 @@
                         const endOwner = ownerOf(range.endContainer);
 
                         if (range.collapsed && startOwner) {
-                            const atBeginning =
-                                (range.startContainer === startOwner.firstChild &&
-                                 range.startOffset === 0) ||
-                                (range.startContainer === startOwner && range.startOffset === 0);
+                            // The caret may be at text offset zero inside
+                            // nested formatting rather than the first child.
+                            const atBeginning = this._textOffsetInMention(startOwner, sel) === 0;
                             if (atBeginning) {
                                 range.setStartBefore(startOwner);
                             } else {

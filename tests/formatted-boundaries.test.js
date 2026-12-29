@@ -228,3 +228,46 @@ describe('grapheme deletion inside a formatted mention', () => {
         expect(inputs).toBe(0);
     });
 });
+
+describe('programmatic insertion at a formatted committed mention caret', () => {
+    it.each([
+        { html: '@Alice', path: [0], offset: 0, placement: 'before' },
+        { html: '@Alice', path: [0], offset: 1, placement: 'after' },
+        { html: '<b>@A</b>lice', path: [0, 0], offset: 0, placement: 'before' },
+        { html: '<b>@A</b>lice', path: [0], offset: 0, placement: 'before' },
+        { html: '<b><i>@A</i></b>lice', path: [0, 0, 0], offset: 0, placement: 'before' },
+        { html: '<b></b><i>@A</i>lice', path: [1, 0], offset: 0, placement: 'before' },
+        { html: '<b>@A</b>lice', path: [0, 0], offset: 1, placement: 'after' },
+        { html: '<b>@A</b>lice', path: [1], offset: 4, placement: 'after' },
+        { html: '<b>@A</b>lice', path: [1], offset: 0, placement: 'after' },
+        { html: '<b>@A</b>lice', path: [0, 0], offset: 1, end: [1], endOffset: 2, placement: 'replace' },
+    ])('pushes $placement the committed mention at $html / $path:$offset', scenario => {
+        const { editor, instance } = createEditor(
+            `<span class="mention" data-mention-id="one" data-mention-name="Alice">${scenario.html}</span> tail`
+        );
+        const original = editor.firstElementChild;
+        const formats = [...original.querySelectorAll('b, i')];
+        const nodeAt = path => path.reduce((node, index) => node.childNodes[index], original);
+        setCaret(nodeAt(scenario.path), scenario.offset);
+        if (scenario.end) window.getSelection().extend(nodeAt(scenario.end), scenario.endOffset);
+
+        instance.push({ id: 'two', name: 'Bob' });
+
+        const alice = { id: 'one', name: 'Alice' }, bob = { id: 'two', name: 'Bob' };
+        const before = scenario.placement === 'before', replacing = scenario.placement === 'replace';
+        const expectedText = before ? '@Bob\u00A0@Alice tail' : replacing ? '@Bob tail' : '@Alice @Bob\u00A0tail';
+        expect(editor.textContent).toBe(expectedText);
+        expect(instance.getMentions()).toEqual(before ? [bob, alice] : replacing ? [bob] : [alice, bob]);
+        expect(editor.querySelector('span.mention span.mention')).toBeNull();
+        expect(original.isConnected).toBe(!replacing);
+        if (!replacing) {
+            expect(original.innerHTML).toBe(scenario.html);
+            expect([...original.querySelectorAll('b, i')]).toEqual(formats);
+        }
+        const selection = window.getSelection(), prefix = document.createRange();
+        prefix.selectNodeContents(editor);
+        prefix.setEnd(selection.anchorNode, selection.anchorOffset);
+        expect(selection.isCollapsed).toBe(true);
+        expect(prefix.toString()).toBe(before ? '@Bob\u00A0' : replacing ? '@Bob ' : '@Alice @Bob\u00A0');
+    });
+});

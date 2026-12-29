@@ -1747,6 +1747,58 @@ try {
         }
     }
 
+    // Equal text offsets in plain and inline-formatted committed mentions
+    // must produce the same programmatic insertion order without splitting them.
+    for (const scenario of [
+        { html: '@Alice', path: [0], offset: 0, placement: 'before' },
+        { html: '@Alice', path: [0], offset: 1, placement: 'after' },
+        { html: '<b>@A</b>lice', path: [0, 0], offset: 0, placement: 'before' },
+        { html: '<b>@A</b>lice', path: [0], offset: 0, placement: 'before' },
+        { html: '<b><i>@A</i></b>lice', path: [0, 0, 0], offset: 0, placement: 'before' },
+        { html: '<b></b><i>@A</i>lice', path: [1, 0], offset: 0, placement: 'before' },
+        { html: '<b>@A</b>lice', path: [0, 0], offset: 1, placement: 'after' },
+        { html: '<b>@A</b>lice', path: [1], offset: 4, placement: 'after' },
+        { html: '<b>@A</b>lice', path: [1], offset: 0, placement: 'after' },
+        { html: '<b>@A</b>lice', path: [0, 0], offset: 1, end: [1], endOffset: 2, placement: 'replace' },
+    ]) {
+        await request(base + '/url', 'POST', { url: fixtureUrl });
+        const state = await execute(`
+            const scenario = arguments[0];
+            const editor = document.getElementById('editor');
+            editor.innerHTML = '<span class="mention" data-mention-id="one" data-mention-name="Alice">' +
+                scenario.html + '</span> tail';
+            editor.focus();
+            const instance = new MentionJS(editor);
+            const original = editor.firstElementChild;
+            const formats = Array.from(original.querySelectorAll('b, i'));
+            const nodeAt = path => path.reduce((node, index) => node.childNodes[index], original);
+            const selection = window.getSelection();
+            selection.collapse(nodeAt(scenario.path), scenario.offset);
+            if (scenario.end) selection.extend(nodeAt(scenario.end), scenario.endOffset);
+            instance.push({ id: 'two', name: 'Bob' });
+            const prefix = document.createRange();
+            prefix.selectNodeContents(editor);
+            prefix.setEnd(selection.anchorNode, selection.anchorOffset);
+            return {
+                text: editor.textContent, caretPrefix: prefix.toString(),
+                collapsed: selection.isCollapsed, mentions: instance.getMentions(),
+                nested: !!editor.querySelector('span.mention span.mention'),
+                originalRetained: original.isConnected,
+                originalHtml: original.innerHTML,
+                sameNodes: formats.every(node => original.contains(node)),
+            };
+        `, [scenario]);
+        const before = scenario.placement === 'before', replacing = scenario.placement === 'replace';
+        const alice = { id: 'one', name: 'Alice' }, bob = { id: 'two', name: 'Bob' };
+        const expectedText = before ? '@Bob\u00A0@Alice tail' : replacing ? '@Bob tail' : '@Alice @Bob\u00A0tail';
+        const expectedCaret = before ? '@Bob\u00A0' : replacing ? '@Bob ' : '@Alice @Bob\u00A0';
+        assert(state.text === expectedText && state.caretPrefix === expectedCaret && state.collapsed &&
+            JSON.stringify(state.mentions) === JSON.stringify(before ? [bob, alice] : replacing ? [bob] : [alice, bob]) &&
+            !state.nested && state.originalRetained === !replacing &&
+            (replacing || (state.originalHtml === scenario.html && state.sameNodes)),
+            'Formatted programmatic insertion mismatch: ' + JSON.stringify({ scenario, state }));
+    }
+
     // Verify the updated public-API controls in the actual HTML demo.
     await request(base + '/url', 'POST', { url: siteUrl });
     await waitFor(
