@@ -146,6 +146,33 @@ type SearchFunction = (
 
 Можно также вернуть простой массив items (без пагинации).
 
+В TypeScript интерфейс предметной области можно использовать напрямую, без строковой индексной сигнатуры. Конструктор и `create()` выводят его поля из функции поиска, поэтому пользовательский рендер сохраняет их типы.
+
+```ts
+import MentionJS from '@shelamkoff/mentionjs';
+
+interface User {
+    id: string;
+    name: string;
+    role: string;
+}
+
+const users: User[] = [{ id: 'alice', name: 'Alice', role: 'Developer' }];
+
+const searchFunction: MentionJS.SearchFunction<User> = async () => users;
+
+const mention = MentionJS.create(document.createElement('textarea'), {
+    searchFunction,
+    renderItem(user) {
+        const row = document.createElement('div');
+        row.textContent = user.role.toUpperCase();
+        return row;
+    },
+});
+```
+
+Параметр типа необязателен: `SearchResult<TItem>`, `SearchFunction<TItem>`, `RenderItemFunction<TItem>`, `MentionJSOptions<TItem>` и `MentionJS<TItem>` по умолчанию используют прежний тип `MentionItem`. Пользовательские записи должны соответствовать `MentionData` (идентификатор, имя и необязательные строковые поля отображения). Необъявленные дополнительные поля в рендере имеют тип `unknown`; сохранённые упоминания и callback выбора по-прежнему возвращают только прежние поля.
+
 Если текущая страница слишком короткая для прокрутки, явное движение колеса мыши вниз может запросить следующую страницу; автоматически дополнительные страницы не загружаются.
 
 Пустые запросы (`query === ''`) выполняются без debounce, чтобы сразу показать список при вводе триггер-символа.

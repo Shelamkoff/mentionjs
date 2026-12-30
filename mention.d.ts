@@ -4,16 +4,21 @@
  */
 
 declare namespace MentionJS {
-    interface MentionItem {
+    /** Required suggestion fields shared by custom domain records. */
+    interface MentionData {
         id: string | number;
         name: string;
         avatar?: string;
         details?: string;
+    }
+
+    /** Legacy untyped suggestion record; additional fields remain unknown. */
+    interface MentionItem extends MentionData {
         [key: string]: unknown;
     }
 
-    interface SearchResult {
-        items: MentionItem[];
+    interface SearchResult<TItem extends MentionData = MentionItem> {
+        items: TItem[];
         nextPageUrl?: string | null;
     }
 
@@ -22,15 +27,15 @@ declare namespace MentionJS {
     }
 
     /** Invoked without a receiver. Bind receiver-dependent methods first. */
-    type SearchFunction = (
+    type SearchFunction<TItem extends MentionData = MentionItem> = (
         this: void,
         query: string,
         nextPageUrl?: string | null,
         context?: SearchContext
-    ) => Promise<SearchResult | MentionItem[]>;
+    ) => Promise<SearchResult<TItem> | TItem[]>;
 
-    type RenderItemFunction = (
-        data: MentionItem,
+    type RenderItemFunction<TItem extends MentionData = MentionItem> = (
+        data: TItem & Record<string, unknown>,
         index: number,
         isActive: boolean
     ) => HTMLElement | null | undefined;
@@ -41,10 +46,10 @@ declare namespace MentionJS {
 
     type RenderLoadingFunction = () => HTMLElement | null | undefined;
 
-    interface MentionJSOptions {
+    interface MentionJSOptions<TItem extends MentionData = MentionItem> {
         /** Exactly one non-whitespace Unicode grapheme. */
         trigger?: string;
-        searchFunction?: SearchFunction | null;
+        searchFunction?: SearchFunction<TItem> | null;
         /** Pass the search context even if the callback declares fewer than 3 parameters. */
         provideSearchContext?: boolean;
         /** Notify native input listeners after push() and clear(). Disabled for legacy compatibility. */
@@ -56,7 +61,7 @@ declare namespace MentionJS {
         noResultsText?: string;
         dropdownClass?: string;
         onMentionSelect?: ((data: { id: string | number; name: string }) => void) | null;
-        renderItem?: RenderItemFunction | null;
+        renderItem?: RenderItemFunction<TItem> | null;
         renderNoResults?: RenderNoResultsFunction | null;
         renderLoading?: RenderLoadingFunction | null;
     }
@@ -74,8 +79,8 @@ declare namespace MentionJS {
     }
 }
 
-declare class MentionJS {
-    constructor(element: HTMLElement, options?: MentionJS.MentionJSOptions);
+declare class MentionJS<TItem extends MentionJS.MentionData = MentionJS.MentionItem> {
+    constructor(element: HTMLElement, options?: MentionJS.MentionJSOptions<TItem>);
 
     /** Returns all committed mentions. */
     getMentions(): MentionJS.TextareaMention[] | MentionJS.ContentEditableMention[];
@@ -89,7 +94,10 @@ declare class MentionJS {
     /** Tear down all event listeners and remove the dropdown. Idempotent. */
     destroy(): void;
 
-    static create(element: HTMLElement, options?: MentionJS.MentionJSOptions): MentionJS;
+    static create<TItem extends MentionJS.MentionData = MentionJS.MentionItem>(
+        element: HTMLElement,
+        options?: MentionJS.MentionJSOptions<TItem>
+    ): MentionJS<TItem>;
 }
 
 export = MentionJS;

@@ -143,6 +143,33 @@ The search function is invoked without a receiver; bind object methods that use 
 
 You may also return a plain array of items (without pagination).
 
+In TypeScript, a domain interface may be used directly, without adding a string index signature. The constructor and `create()` infer its fields from the provider, so the custom renderer retains their types.
+
+```ts
+import MentionJS from '@shelamkoff/mentionjs';
+
+interface User {
+    id: string;
+    name: string;
+    role: string;
+}
+
+const users: User[] = [{ id: 'alice', name: 'Alice', role: 'Developer' }];
+
+const searchFunction: MentionJS.SearchFunction<User> = async () => users;
+
+const mention = MentionJS.create(document.createElement('textarea'), {
+    searchFunction,
+    renderItem(user) {
+        const row = document.createElement('div');
+        row.textContent = user.role.toUpperCase();
+        return row;
+    },
+});
+```
+
+The generic argument is optional: `SearchResult<TItem>`, `SearchFunction<TItem>`, `RenderItemFunction<TItem>`, `MentionJSOptions<TItem>` and `MentionJS<TItem>` all default to the legacy `MentionItem` record. Custom records must still satisfy `MentionData` (the id, name and optional string display fields). Unspecified extra renderer fields remain `unknown`; the committed mention and selection callback still expose only their existing fields.
+
 If the current page is too short to scroll, a deliberate downward mouse-wheel action can request its continuation; no additional page is fetched automatically.
 
 Empty-string queries (`query === ''`) are executed immediately (no debounce) to show the initial list when the trigger character is typed.
