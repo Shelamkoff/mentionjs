@@ -4785,6 +4785,51 @@ try {
         console.log(`MentionJS ${BROWSER} ${BUNDLE} native hyperlink boundaries: ${linkBoundaryChecks} cases passed`);
     }
 
+    // A native undo of a precisely selected deletion can reinsert visible
+    // text identical to a remaining mention. Preserve only the untouched ID.
+    if (BROWSER === 'chrome') {
+        let selectionDeleteHistoryChecks=0;
+        for(const target of ['first','second']){
+            for(const key of ['\uE003','\uE017']){
+                await request(base+'/url','POST',{url:fixtureUrl});
+                await execute(`
+                    const host=document.getElementById('textarea'), start=arguments[0]==='first'?0:7;
+                    host.focus();
+                    const s=window.__selectionDeleteHistory={host,events:[]};
+                    s.instance=new MentionJS(host,{debounceDelay:0,searchFunction:async()=>[]});
+                    s.instance.push({id:'first',name:'Alice'});
+                    s.instance.push({id:'second',name:'Alice'});
+                    host.setSelectionRange(start,start+7);
+                    host.addEventListener('input',event=>s.events.push({type:event.inputType,trusted:event.isTrusted}));
+                `,[target]);
+                const read=()=>execute(`
+                    const s=window.__selectionDeleteHistory;
+                    return {text:s.host.value,mentions:s.instance.getMentions(),events:s.events,
+                        selection:[s.host.selectionStart,s.host.selectionEnd]};
+                `);
+                await sendKeys(key);
+                const deleted=await waitFor(read,s=>s.text==='@Alice ','Selected duplicate token deletion did not occur');
+                const survivor=target==='first'?'second':'first',start=target==='first'?0:7;
+                const mention=offset=>({id:survivor,name:'Alice',start:offset,end:offset+6});
+                assert(isDeepStrictEqual(deleted.mentions,[mention(0)]),'Selected deletion lost untouched ID: '+JSON.stringify(deleted));
+                for(let round=0;round<2;round++){
+                    await sendKeys('\uE009z\uE000');
+                    const undone=await waitFor(read,s=>s.text==='@Alice @Alice ','Native selection undo did not restore original text');
+                    await sendKeys('\uE009\uE008z\uE000');
+                    const redone=await waitFor(read,s=>s.text==='@Alice ','Native selection redo did not restore deletion');
+                    assert(isDeepStrictEqual(undone.selection,[start,start+7])&&isDeepStrictEqual(redone.selection,[start,start])&&
+                        isDeepStrictEqual(undone.mentions,[mention(target==='first'?7:0)])&&
+                        isDeepStrictEqual(redone.mentions,[mention(0)])&&
+                        isDeepStrictEqual(redone.events.filter(e=>e.trusted).slice(-2).map(e=>e.type),['historyUndo','historyRedo']),
+                        'Selected deletion history retired or reassigned untouched ID: '+JSON.stringify({target,round,undone,redone}));
+                }
+                await execute('window.__selectionDeleteHistory.instance.destroy()');
+                selectionDeleteHistoryChecks++;
+            }
+        }
+        console.log(`MentionJS ${BROWSER} ${BUNDLE} native selected deletion history: ${selectionDeleteHistoryChecks} cases passed`);
+    }
+
     await execute('window.__browserSmokePassed = true; return true;');
     console.log(`MentionJS ${BROWSER} ${BUNDLE} smoke tests passed`);
 } catch (error) {

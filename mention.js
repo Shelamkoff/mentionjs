@@ -827,8 +827,8 @@
             this._mentions = [];
             this._dismissedTrigger = null;
             this._drag = null;
-            this._undoMoves = [];
-            this._redoMoves = [];
+            this._undoHistory = [];
+            this._redoHistory = [];
         }
 
         get dismissedTriggerStart() {
@@ -854,10 +854,10 @@
             this._drag = null;
         }
 
-        resetMoveHistory() {
+        resetHistory() {
             this._drag = null;
-            this._undoMoves.length = 0;
-            this._redoMoves.length = 0;
+            this._undoHistory.length = 0;
+            this._redoHistory.length = 0;
         }
 
         _recordMove(type, edit, previousText, text) {
@@ -879,8 +879,8 @@
                     drag.value !== text) {
                     // A native internal drag is two edits but one history
                     // transaction. Record only its verified reversible move.
-                    this._undoMoves.push({
-                        before: drag.value, after: text,
+                    this._undoHistory.push({
+                        kind: 'move', before: drag.value, after: text,
                         from: drag.start, to: edit.start, length: moved.length,
                     });
                 }
@@ -903,25 +903,60 @@
             return { start, end };
         }
 
-        _replayMove(type, previousText, text) {
+        _recordSelectedDeletion(type, edit, previousText, text, element) {
+            if (!['deleteContentBackward', 'deleteContentForward'].includes(type) ||
+                !edit?.selected || element.selectionStart !== edit.start ||
+                element.selectionEnd !== edit.start ||
+                text !== previousText.slice(0, edit.start) + previousText.slice(edit.end)) return;
+
+            // Identical displayed names can make undo of a selected deletion
+            // ambiguous. Keep the exact native operation, not removed metadata.
+            this._undoHistory.push({
+                kind: 'selected-delete', before: previousText, after: text,
+                start: edit.start, end: edit.end,
+            });
+        }
+
+        _projectSelectedDeletion(range, deletion, undo) {
+            const { start, end } = deletion;
+            const removedEnd = undo ? start : end;
+            const shift = (end - start) * (undo ? 1 : -1);
+            if (range.end <= start) return { start: range.start, end: range.end };
+            if (range.start >= removedEnd) {
+                return { start: range.start + shift, end: range.end + shift };
+            }
+            return null;
+        }
+
+        _replayHistory(type, previousText, text, element) {
             if (type !== 'historyUndo' && type !== 'historyRedo') return false;
             const undo = type === 'historyUndo';
-            const source = undo ? this._undoMoves : this._redoMoves;
-            const target = undo ? this._redoMoves : this._undoMoves;
-            const move = source.at(-1);
-            if (!move || previousText !== (undo ? move.after : move.before) ||
-                text !== (undo ? move.before : move.after)) return false;
+            const source = undo ? this._undoHistory : this._redoHistory;
+            const target = undo ? this._redoHistory : this._undoHistory;
+            const record = source.at(-1);
+            if (!record || previousText !== (undo ? record.after : record.before) ||
+                text !== (undo ? record.before : record.after)) return false;
 
-            const from = undo ? move.to : move.from;
-            const to = undo ? move.from : move.to;
-            const project = range => this._projectMove(range, from, to, move.length);
+            // A native undo restores the deleted selection; a redo collapses
+            // it at its original start. Contradictory selection evidence must
+            // not attach the remaining ID to a different identical token.
+            if (record.kind === 'selected-delete' &&
+                (element.selectionStart !== record.start ||
+                    element.selectionEnd !== (undo ? record.end : record.start))) {
+                source.pop();
+                return false;
+            }
+            const project = record.kind === 'selected-delete'
+                ? range => this._projectSelectedDeletion(range, record, undo)
+                : range => this._projectMove(range, undo ? record.to : record.from,
+                    undo ? record.from : record.to, record.length);
             this._mentions = this._mentions.flatMap(mention => {
                 const range = project(mention);
                 return range ? [{ ...mention, ...range }] : [];
             });
             if (this._dismissedTrigger) this._dismissedTrigger = project(this._dismissedTrigger);
             source.pop();
-            target.push(move);
+            target.push(record);
             return true;
         }
 
@@ -955,8 +990,9 @@
 
             let start = element.selectionStart ?? 0;
             let end = element.selectionEnd ?? start;
+            const selected = start < end;
 
-            if (start === end) {
+            if (!selected) {
                 if (inputType === 'deleteContentBackward' && start > 0) {
                     start--;
                 } else if (inputType === 'deleteContentForward' && end < element.value.length) {
@@ -967,6 +1003,7 @@
             this._edit = {
                 start,
                 end,
+                selected,
                 value: element.value,
                 event,
             };
@@ -978,7 +1015,7 @@
             const delta = text.length - previousText.length;
             const intent = this._intent?.event.defaultPrevented ? null : this._intent;
             const type = intent?.value === previousText ? intent.event.inputType : '';
-            if (previousText !== text && !type) this.resetMoveHistory();
+            if (previousText !== text && !type) this.resetHistory();
             // A host listener can cancel beforeinput after our listener returns.
             // Its selection then describes an intention, not a committed edit.
             let edit = this._edit?.event.defaultPrevented ? null : this._edit;
@@ -1009,7 +1046,7 @@
                     text.startsWith(previousText.substring(0, edit.start)) &&
                     text.endsWith(suffix);
 
-                if (!this._replayMove(type, previousText, text)) {
+                if (!this._replayHistory(type, previousText, text, element)) {
                     const project = ({ start, end }, ranges = this._mentions) => ranges.flatMap((mention) => {
                         if (mention.end <= start) {
                             return [{ mention, start: mention.start, end: mention.end }];
@@ -1065,8 +1102,9 @@
                 if (type === 'historyUndo' || type === 'historyRedo') {
                     this.endDrag();
                 } else {
-                    this._redoMoves.length = 0;
+                    this._redoHistory.length = 0;
                     this._recordMove(type, trustedEdit ? edit : null, previousText, text);
+                    this._recordSelectedDeletion(type, trustedEdit ? edit : null, previousText, text, element);
                 }
             }
             if (this._dismissedTrigger && text.substring(this._dismissedTrigger.start, this._dismissedTrigger.end) !== this._trigger) {
@@ -1081,7 +1119,7 @@
                     textareaMentionText(this._trigger, mention.name)
             ));
 
-            if (!this._mentions.length && !this._dismissedTrigger) this.resetMoveHistory();
+            if (!this._mentions.length && !this._dismissedTrigger) this.resetHistory();
             this.acknowledge(text);
         }
 
@@ -1092,7 +1130,7 @@
         }
 
         replaceRange(start, end, replacementLength, mention) {
-            this.resetMoveHistory();
+            this.resetHistory();
             const delta = replacementLength - (end - start);
 
             this._mentions = this._mentions.filter(
@@ -1136,7 +1174,7 @@
         clear() {
             this._mentions = [];
             this.setDismissedTrigger(null);
-            this.resetMoveHistory();
+            this.resetHistory();
             this.acknowledge('');
         }
 
@@ -3846,7 +3884,7 @@
             this._destroyed = true;
 
             this._textareaMentions?.setDismissedTrigger(null);
-            this._textareaMentions?.resetMoveHistory();
+            this._textareaMentions?.resetHistory();
             runCleanups([
                 () => this._unbindElementEvents(),
                 () => this._unbindDocumentClick(),
