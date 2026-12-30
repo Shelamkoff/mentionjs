@@ -1269,7 +1269,15 @@
                 const data = this._searchSession.items[parseInt(item.dataset.index)];
                 if (data) this._commitMention(data);
             };
-            this._h.ddScroll = () => this._onDropdownScroll();
+            this._h.ddScroll = (e) => {
+                const list = this._ui.el;
+                // Replacing rows can clamp the former query's scroll offset
+                // to zero and fire a scroll event. Only an actually scrolled,
+                // overflowing list can request a page through this path.
+                if (!list || list !== e.currentTarget || !list.classList.contains('active') ||
+                    list.scrollTop <= 0 || list.scrollHeight <= list.clientHeight) return;
+                this._onDropdownScroll();
+            };
             this._h.ddWheel = (e) => {
                 if (e.defaultPrevented || isHostShortcut(e) || e.shiftKey ||
                     !(e.deltaY > Math.abs(e.deltaX))) return;
@@ -2969,6 +2977,9 @@
             this._ui.render(items, 0);
             // Custom renderers can synchronously trigger another input.
             if (this._destroyed || this._ui.el !== dropdown || requestId !== this._searchSession.requestId) return;
+            // A fresh query selects its first result. Start at the top even
+            // when the same scrolling element (or cached rows) was reused.
+            dropdown.scrollTop = 0;
             this._setExpanded(true);
             this._syncActiveDescendant();
             this._repositionDropdown();

@@ -55,7 +55,14 @@ it.each([
         event = new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true });
         host.dispatchEvent(event);
     } else {
-        document.querySelector('.mention-dropdown').dispatchEvent(new Event('scroll'));
+        // Even an empty status row can overflow a short viewport.
+        const list = document.querySelector('.mention-dropdown');
+        Object.defineProperties(list, {
+            scrollHeight: { configurable: true, value: 52 },
+            clientHeight: { configurable: true, value: 20 },
+        });
+        list.scrollTop = 32;
+        list.dispatchEvent(new Event('scroll'));
     }
 
     await vi.waitFor(() => expect(searchFunction).toHaveBeenCalledWith('', '/next'));
@@ -90,6 +97,10 @@ it.each([
         scrollHeight: { configurable: true, value: 52 },
         clientHeight: { configurable: true, value: 52 },
     });
+    // Layout can clamp a retired query's scroll offset to zero when
+    // rendering a short page. That scroll event is not a request for more.
+    list.dispatchEvent(new Event('scroll'));
+    expect(searchFunction).toHaveBeenCalledTimes(1);
     const wheel = (extra = {}) => {
         const event = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 100, ...extra });
         list.dispatchEvent(event);
@@ -148,6 +159,63 @@ it.each(['textarea', 'contenteditable'])('leaves real scroll pagination as the o
     list.dispatchEvent(new Event('scroll'));
     await vi.waitFor(() => expect(searchFunction).toHaveBeenCalledTimes(2));
     await vi.waitFor(() => expect(list.querySelectorAll('.mention-item[data-index]')).toHaveLength(8));
+});
+
+it.each(['textarea', 'contenteditable'])('resets the reused %s list scroll for each current initial query, not for pagination', async mode => {
+    const host = makeHost(mode);
+    const old = Promise.withResolvers();
+    const page = Promise.withResolvers();
+    const search = vi.fn((query, next) => {
+        if (next) return page.promise;
+        if (query === 'a') return old.promise;
+        return { items: Array.from({ length: 10 }, (_, id) => ({ id, name: query + ' Name ' + id })),
+            nextPageUrl: query === 'ab' ? '/more' : null };
+    });
+    instance = new MentionJS(host, { debounceDelay: 0, searchFunction: search });
+    typeTrigger(host);
+    const list = await vi.waitFor(() => {
+        const dropdown = document.querySelector('.mention-dropdown.active');
+        expect(dropdown?.querySelectorAll('[data-index]')).toHaveLength(10);
+        return dropdown;
+    });
+    const query = value => {
+        if (host.tagName === 'TEXTAREA') {
+            host.value = '@' + value;
+            host.setSelectionRange(host.value.length, host.value.length);
+        } else {
+            const span = host.querySelector('.mention');
+            span.textContent = '@' + value;
+            window.getSelection().collapse(span.firstChild, span.firstChild.length);
+        }
+        host.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    Object.defineProperties(list, {
+        scrollHeight: { configurable: true, value: 500 },
+        clientHeight: { configurable: true, value: 200 },
+    });
+    list.scrollTop = 300;
+    query('a');
+    await vi.waitFor(() => expect(search).toHaveBeenCalledWith('a', null));
+    query('ab');
+    await vi.waitFor(() => {
+        expect(list.classList.contains('active')).toBe(true);
+        expect(list.querySelector('.mention-active')?.textContent).toContain('ab Name 0');
+    });
+    expect(list.scrollTop).toBe(0);
+    expect(document.getElementById(host.getAttribute('aria-activedescendant'))).toBe(list.querySelector('.mention-active'));
+
+    // Explicit actual bottom scroll requests a continuation, and a late
+    // obsolete initial response must not change its position or selection.
+    list.scrollTop = 300;
+    list.dispatchEvent(new Event('scroll'));
+    await vi.waitFor(() => expect(search).toHaveBeenCalledWith('ab', '/more'));
+    old.resolve([{ id: 99, name: 'Retired' }]);
+    page.resolve({ items: [{ id: 90, name: 'Later' }], nextPageUrl: null });
+    await vi.waitFor(() => expect(list.querySelectorAll('[data-index]')).toHaveLength(11));
+    expect(list.scrollTop).toBe(300);
+    expect(list.querySelector('.mention-active')?.textContent).toContain('ab Name 0');
+    expect(list.textContent).not.toContain('Retired');
+    expect(document.activeElement).toBe(host);
 });
 
 it('pagination cannot unwrap a provisional IME token before compositionend', async () => {
@@ -1098,6 +1166,12 @@ describe('viewport positioning during pagination', () => {
             if (input === 'keyboard') {
                 host.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
             } else {
+                // Simulate actual overflow (e.g. custom row heights).
+                Object.defineProperties(dropdown, {
+                    scrollHeight: { configurable: true, value: 150 },
+                    clientHeight: { configurable: true, value: 100 },
+                });
+                dropdown.scrollTop = 50;
                 dropdown.dispatchEvent(new Event('scroll'));
             }
             const selected = host.getAttribute('aria-activedescendant');

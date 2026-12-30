@@ -306,7 +306,12 @@ it('does not replace a query started by renderLoading with an obsolete page fetc
     field.focus();
     typeQuery(field, '');
     await vi.waitFor(() => expect(document.querySelector('.mention-name')?.textContent).toBe('Alice'));
-    document.querySelector('.mention-dropdown').dispatchEvent(new Event('scroll'));
+    const list = document.querySelector('.mention-dropdown');
+    Object.defineProperties(list, {
+        scrollHeight: { configurable: true, value: 52 },
+        clientHeight: { configurable: true, value: 52 },
+    });
+    list.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 100 }));
     await vi.waitFor(() => expect(document.querySelector('.mention-name')?.textContent).toBe('Bob'));
     expect(calls).toEqual([['', null], ['bo', null]]);
     expect(field.hasAttribute('aria-expanded')).toBe(false);

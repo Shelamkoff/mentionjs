@@ -433,6 +433,102 @@ try {
     }
     console.log('PASS: cached custom rows retain identity and exactly one active selection');
 
+    // A replacement query must reveal its newly selected first option.
+    // The browser may also emit a scroll event when a shorter result set
+    // clamps the previous scroll offset; only deliberate pagination is valid.
+    for (const id of ['textarea', 'editor']) for (const mode of ['default-long', 'cached-long', 'short']) {
+        await execute(`
+            window.__instance.destroy();
+            const host = document.getElementById(arguments[0]);
+            const mode = arguments[1];
+            if (host.tagName === 'TEXTAREA') host.value = '';
+            else host.replaceChildren();
+            host.focus();
+            if (host.tagName === 'TEXTAREA') host.setSelectionRange(0, 0);
+            else window.getSelection().collapse(host, 0);
+            const state = window.__queryScroll = { calls: [], rows: new Map(), resolveRetired: null };
+            window.__instance = new MentionJS(host, {
+                debounceDelay: 0,
+                async searchFunction(query, next) {
+                    state.calls.push([query, next]);
+                    if (next) return { items: [{ id: 90, name: 'Later' }], nextPageUrl: null };
+                    if (query === 'a') return new Promise(resolve => { state.resolveRetired = resolve; });
+                    const count = query === 'ab' && mode === 'short' ? 1 : 20;
+                    return { items: Array.from({ length: count }, (_, id) => ({ id, name: query + ' Name ' + id })),
+                        nextPageUrl: query === 'ab' && mode === 'short' ? '/more' : null };
+                },
+                renderItem: mode === 'cached-long' ? (item => {
+                    let row = state.rows.get(item.id);
+                    if (!row) {
+                        row = document.createElement('div');
+                        row.style.height = '40px';
+                        state.rows.set(item.id, row);
+                    }
+                    row.textContent = item.name;
+                    return row;
+                }) : null,
+            });
+        `, [id, mode]);
+        await sendKeys('@');
+        await waitFor(() => execute(`
+            const list = document.querySelector('.mention-dropdown.active');
+            return list?.querySelectorAll('[data-index]').length === 20 && getComputedStyle(list).opacity === '1' &&
+                list.scrollHeight - list.clientHeight > 500;
+        `), Boolean, 'Scroll-query initial long list missing');
+        await paginationWheel(400);
+        if (!nativePaginationWheel) {
+            // Firefox WebDriver lacks wheel action; controlled wheel and
+            // actual native scroll are already qualified above.
+            await execute("document.querySelector('.mention-dropdown.active').scrollTop = 400;");
+        }
+        await waitFor(() => execute("return document.querySelector('.mention-dropdown.active').scrollTop"),
+            top => top > 100, 'Old result list did not actually scroll');
+        const hostScroll = await execute('return [scrollX, scrollY];');
+        await sendKeys('a');
+        await waitFor(() => execute('return typeof window.__queryScroll.resolveRetired'), value => value === 'function',
+            'Pending retired query did not start');
+        await sendKeys('b');
+        const current = await waitFor(() => execute(`
+            const host = document.getElementById(arguments[0]);
+            const list = document.querySelector('.mention-dropdown.active');
+            const row = list?.querySelector('[data-index="0"]');
+            if (!row?.textContent.includes('ab Name 0') || getComputedStyle(list).opacity !== '1') return null;
+            const r = row.getBoundingClientRect(), l = list.getBoundingClientRect();
+            return { top: list.scrollTop, visible: r.top >= l.top && r.bottom <= l.bottom,
+                selected: row.getAttribute('aria-selected') === 'true',
+                descendant: host.getAttribute('aria-activedescendant') === row.id,
+                focus: document.activeElement === host, hostScroll: [scrollX, scrollY] };
+        `, [id]), Boolean, 'Fresh query results did not render');
+        assert(current.top === 0 && current.visible && current.selected && current.descendant &&
+            current.focus && isDeepStrictEqual(current.hostScroll, hostScroll),
+            'Fresh query did not reveal its first selection: ' + JSON.stringify({ id, mode, current }));
+        await execute("window.__queryScroll.resolveRetired([{ id: 99, name: 'Retired' }]);");
+        // Wait for pending scroll events and retired search microtasks to
+        // settle through two visible animation frames, not a fixed delay.
+        await request(base + '/execute/async', 'POST', {
+            script: 'const done = arguments[arguments.length - 1]; requestAnimationFrame(() => requestAnimationFrame(() => done(true)));',
+            args: [],
+        });
+        const after = await execute(`
+            const list = document.querySelector('.mention-dropdown.active');
+            return { calls: window.__queryScroll.calls, top: list.scrollTop, text: list.textContent };
+        `);
+        assert(isDeepStrictEqual(after.calls, [['', null], ['a', null], ['ab', null]]) &&
+            after.top === 0 && !after.text.includes('Retired'),
+            'Retired query or scroll clamp requested another page: ' + JSON.stringify({ id, mode, after }));
+        if (mode === 'short') {
+            await paginationWheel(400);
+            await waitFor(() => execute(`return document.querySelector('.mention-dropdown.active [data-index="1"]')?.textContent`),
+                value => value?.includes('Later'), 'Explicit short-page wheel continuation did not render');
+            await sendKeys('\uE015'); // ArrowDown
+        }
+        await sendKeys('\uE007'); // Enter: commit the actually visible option.
+        const mentions = await execute('return window.__instance.getMentions()');
+        assert(mentions.length === 1 && mentions[0].name === (mode === 'short' ? 'Later' : 'ab Name 0'),
+            'Fresh query committed the wrong option: ' + JSON.stringify({ id, mode, mentions }));
+    }
+    console.log('PASS: new query resets scroll, ignores retired results and preserves deliberate pagination (6 cases)');
+
     // 3. Escape must cancel a pending search before its response arrives.
     await execute(`
         window.__instance.destroy();
