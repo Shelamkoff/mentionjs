@@ -52,20 +52,22 @@
         if (errors.length) throw errors[0];
     }
 
+    function observeIgnoredResult(result, onRejected) {
+        if (result === undefined) return;
+        const ignore = () => {};
+        try {
+            // Observe native Promises in any realm without forwarding
+            // their already-assimilated, unused fulfillment value.
+            Promise.prototype.then.call(result, ignore, onRejected);
+        } catch (_) {
+            // Ordinary thenables still use native assimilation.
+            void Promise.resolve(result).then(ignore, onRejected);
+        }
+    }
+
     function warnSafely(message, detail) {
         try {
-            const result = console.warn(message, detail);
-            if (result !== undefined) {
-                const ignore = () => {};
-                try {
-                    // Observe native Promises in any realm without forwarding
-                    // their already-assimilated, unused fulfillment value.
-                    Promise.prototype.then.call(result, ignore, ignore);
-                } catch (_) {
-                    // Ordinary thenables still use native assimilation.
-                    void Promise.resolve(result).then(ignore, ignore);
-                }
-            }
+            observeIgnoredResult(console.warn(message, detail), () => {});
         } catch (_) {
             // A failing logging hook must not break editing or async cleanup.
         }
@@ -2625,9 +2627,7 @@
             try {
                 if (typeof this._opts.onMentionSelect === 'function') {
                     const result = this._opts.onMentionSelect({ id: data.id, name: data.name });
-                    if (result !== undefined) {
-                        void Promise.resolve(result).then(() => {}, error => warnSafely('MentionJS: onMentionSelect failed', error));
-                    }
+                    observeIgnoredResult(result, error => warnSafely('MentionJS: onMentionSelect failed', error));
                 }
             } finally {
                 if (this._isTextarea) {

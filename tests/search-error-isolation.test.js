@@ -274,14 +274,15 @@ it('reports a rejected selection callback without losing the committed mention',
     expect(warn).toHaveBeenCalledWith('MentionJS: onMentionSelect failed', failure);
 });
 
-it.each(['promise', 'thenable'])('ignores a fulfilled selection callback %s value', async kind => {
+it.each(['promise', 'thenable', 'foreign'])('ignores a fulfilled selection callback %s value', async kind => {
     let reads = 0;
     const value = { saved: true };
     Object.defineProperty(value, 'then', { get() { reads++; return undefined; } });
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const onMentionSelect = vi.fn(() => kind === 'promise'
         ? Promise.resolve(value)
-        : { then(resolve) { resolve(value); } });
+        : kind === 'foreign' ? runInNewContext('Promise.resolve(value)', { value })
+            : { then(resolve) { resolve(value); } });
     const { field, instance } = makeTextarea({
         searchFunction: async () => [{ id: 1, name: 'Alice' }],
         onMentionSelect,
@@ -298,6 +299,24 @@ it.each(['promise', 'thenable'])('ignores a fulfilled selection callback %s valu
     expect(instance.getMentions()).toEqual([{ id: 1, name: 'Alice', start: 0, end: 6 }]);
     expect(reads).toBe(1);
     expect(warn).not.toHaveBeenCalled();
+});
+
+it('reports a genuine rejection from a foreign selection Promise', async () => {
+    const failure = new Error('selection persistence unavailable');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { field, instance } = makeTextarea({
+        searchFunction: async () => [{ id: 1, name: 'Alice' }],
+        onMentionSelect: () => runInNewContext('Promise.reject(failure)', { failure }),
+    });
+    field.focus();
+    typeQuery(field, '');
+    await vi.waitFor(() => expect(document.querySelector('[role="option"]')).toBeTruthy());
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledExactlyOnceWith(
+        'MentionJS: onMentionSelect failed', failure
+    ));
+    expect(field.value).toBe('@Alice ');
+    expect(instance.getMentions()).toEqual([{ id: 1, name: 'Alice', start: 0, end: 6 }]);
 });
 
 it('contains asynchronous warning failures during a provider outage', async () => {

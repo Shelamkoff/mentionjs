@@ -4505,7 +4505,7 @@ try {
     // rejection without forwarding a successful result through another Promise.
     let settledSelectionChecks = 0;
     for (const editor of ['textarea', 'editor'])
-    for (const kind of ['promise', 'thenable']) {
+    for (const kind of ['promise', 'thenable', 'foreign', 'foreign-rejected']) {
         await request(base + '/url', 'POST', {url:fixtureUrl});
         await execute(`
             const [editor,kind] = arguments;
@@ -4517,17 +4517,30 @@ try {
                 event.preventDefault();
             });
             console.warn = (...args) => s.warnings.push(String(args[0]));
+            let PromiseClass = Promise;
+            if (kind.startsWith('foreign')) {
+                const frame = document.createElement('iframe');
+                frame.style.display = 'none';
+                document.body.appendChild(frame);
+                PromiseClass = frame.contentWindow.Promise;
+                if (PromiseClass === Promise) throw new Error('Second Promise realm not available');
+                frame.contentWindow.addEventListener('unhandledrejection', event => {
+                    s.unhandled.push(String(event.reason));
+                    event.preventDefault();
+                });
+            }
             s.instance = new MentionJS(host,{
                 debounceDelay:0,
                 searchFunction:async () => [{id:'bob',name:'Bob'}],
                 onMentionSelect(item) {
                     s.selected.push(item);
+                    if (kind === 'foreign-rejected') return PromiseClass.reject(new Error('selection persistence unavailable'));
                     const value = {saved:true};
                     Object.defineProperty(value,'then',{get(){
                         if (++s.reads === 1) return undefined;
                         throw new Error('fulfilled selection callback re-inspected');
                     }});
-                    return kind === 'promise' ? Promise.resolve(value) : {then(resolve){resolve(value)}};
+                    return kind === 'thenable' ? {then(resolve){resolve(value)}} : PromiseClass.resolve(value);
                 },
             });
         `,[editor,kind]);
@@ -4542,7 +4555,10 @@ try {
                 text:s.host.value ?? s.host.textContent,mentions:s.instance.getMentions()};
         `);
         const saved = editor === 'textarea' ? {id:'bob',name:'Bob',start:0,end:4} : {id:'bob',name:'Bob'};
-        assert(result.reads === 1 && result.warnings.length === 0 && result.unhandled.length === 0 &&
+        const rejected = kind === 'foreign-rejected';
+        const warnings = rejected ? ['MentionJS: onMentionSelect failed'] : [];
+        assert(result.reads === (rejected ? 0 : 1) && isDeepStrictEqual(result.warnings,warnings) &&
+            result.unhandled.length === 0 &&
             isDeepStrictEqual(result.selected,[{id:'bob',name:'Bob'}]) &&
             isDeepStrictEqual(result.mentions,[saved]) && result.text.replaceAll('\u00a0',' ') === '@Bob ',
             'Selection callback fulfillment escaped its observation boundary: ' + JSON.stringify({editor,kind,result}));
