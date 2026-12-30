@@ -285,7 +285,7 @@ Import `mention.css` for default styles. All classes are customizable:
 
 ## Editing behavior
 
-User-driven suggestions cannot edit a read-only or disabled textarea (including a disabled fieldset). Outstanding results are ignored when the field becomes unavailable; explicit programmatic `push()` and `clear()` remain available.
+User-driven suggestions cannot edit a read-only or disabled textarea (including a disabled fieldset), or a rich host whose native editability has been turned off. Outstanding results are ignored when the field becomes unavailable; explicit programmatic `push()` and `clear()` remain available.
 
 When application code assigns `textarea.value`, `getMentions()`, `push()`, and the next native edit reconcile the saved ranges. If identical text makes the original mention ambiguous, the library drops that ID.
 

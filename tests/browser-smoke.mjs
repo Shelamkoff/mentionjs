@@ -4276,6 +4276,82 @@ try {
     }
     console.log(`MentionJS ${BROWSER} ${BUNDLE} saved mention start line breaks: ${savedBoundaryChecks} native cases passed`);
 
+    // A tabindex keeps a rich host focused when contenteditable is switched
+    // off. Native autocomplete must not bypass that editability transition.
+    let richEditabilityChecks = 0;
+    for (const stage of ['Enter', 'click', 'pending', 'render', 'pagination']) {
+        await request(base + '/url', 'POST', { url: fixtureUrl });
+        await execute(`
+            const host = document.getElementById('editor');
+            host.tabIndex = 0;
+            host.style.cssText = 'width:300px;min-height:44px;background:white';
+            const s = window.__richEditable = {host, selected:[], calls:0, stage:arguments[0], recovered:false};
+            const result = () => ({items:[{id:'bob',name:'Bob'}],nextPageUrl:'next'});
+            s.instance = new MentionJS(host, {
+                debounceDelay:0,
+                searchFunction: () => {
+                    s.calls++;
+                    if (s.stage === 'pending' && !s.recovered) return new Promise(resolve => {s.resolve = () => resolve(result());});
+                    return Promise.resolve(result());
+                },
+                renderItem: s.stage === 'render' ? () => {
+                    if (!s.recovered) host.contentEditable = 'false';
+                    const row = document.createElement('div'); row.textContent = 'Bob'; return row;
+                } : null,
+                onMentionSelect: data => s.selected.push(data),
+            });
+            host.focus();
+        `, [stage]);
+        await sendKeys('@');
+        if (stage === 'pending') {
+            await waitFor(() => execute('return typeof window.__richEditable.resolve === "function"'), Boolean, 'Rich pending search missing');
+            await execute('const s = window.__richEditable; s.host.contentEditable = "false"; s.resolve();');
+            await sleep(100);
+        } else if (stage === 'render') {
+            await waitFor(() => execute('return window.__richEditable.host.contentEditable === "false"'), Boolean, 'Rich custom renderer did not change editability');
+        } else {
+            await waitFor(() => execute('return !!document.querySelector(".mention-dropdown.active [data-index]")'), Boolean, 'Rich editor did not open suggestions');
+            await execute('window.__richEditable.host.contentEditable = "false"');
+        }
+        assert(await execute('return document.activeElement === window.__richEditable.host'),
+            'Focusable rich host unexpectedly blurred, not the retained-caret scenario');
+        if (stage === 'Enter' || stage === 'pagination') {
+            await sendKeys(stage === 'Enter' ? '\uE007' : '\uE015');
+        } else if (stage === 'click') {
+            const point = await execute(`
+                const row = document.querySelector('.mention-dropdown [data-index]');
+                if (!row) return null;
+                const {x,y,width,height} = row.getBoundingClientRect();
+                return {x:Math.round(x+width/2),y:Math.round(y+height/2)};
+            `);
+            if (point) await request(base + '/actions', 'POST', { actions: [{ type:'pointer', id:'mouse',
+                parameters:{pointerType:'mouse'}, actions:[{type:'pointerMove',origin:'viewport',duration:0,...point},
+                    {type:'pointerDown',button:0},{type:'pointerUp',button:0}] }] });
+        }
+        const result = await execute(`
+            const s = window.__richEditable;
+            return {text:s.host.textContent, mentions:s.instance.getMentions(), selected:s.selected,
+                calls:s.calls, dropdown:!!document.querySelector('.mention-dropdown'), editable:s.host.isContentEditable};
+        `);
+        assert(isDeepStrictEqual(result, {text:'@',mentions:[],selected:[],calls:1,dropdown:false,editable:false}),
+            'Non-editable rich host got autocomplete results or edits: ' + JSON.stringify({stage,result}));
+        await execute(`
+            const s = window.__richEditable;
+            s.instance.clear(); s.recovered = true;
+            s.host.contentEditable = 'true'; s.host.focus();
+            const range = document.createRange(), selection = window.getSelection();
+            range.setStart(s.host,0); range.collapse(true); selection.removeAllRanges(); selection.addRange(range);
+        `);
+        await sendKeys('@');
+        await waitFor(() => execute('return !!document.querySelector(".mention-dropdown.active [data-index]")'), Boolean, 'Re-enabled rich editor did not recover suggestions');
+        await sendKeys('\uE007');
+        assert(isDeepStrictEqual(await execute('return window.__richEditable.instance.getMentions()'), [{id:'bob',name:'Bob'}]),
+            'Re-enabled rich editor did not recover selection');
+        await execute('window.__richEditable.instance.destroy()');
+        richEditabilityChecks++;
+    }
+    console.log(`MentionJS ${BROWSER} ${BUNDLE} rich editability: ${richEditabilityChecks} native cases passed`);
+
     await execute('window.__browserSmokePassed = true; return true;');
     console.log(`MentionJS ${BROWSER} ${BUNDLE} smoke tests passed`);
 } catch (error) {

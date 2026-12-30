@@ -1212,6 +1212,14 @@
             return !this._el.readOnly && !this._el.matches(':disabled');
         }
 
+        _isUserEditable() {
+            if (this._isTextarea) return this._isTextareaEditable();
+            // A focusable rich host can retain focus and its selection after
+            // application code disables editing or changes its editing root.
+            return explicitEditableState(this._el) === true &&
+                !contentEditableState(this._el.parentElement);
+        }
+
         _configureAccessibility() {
             const attributes = [
                 'role',
@@ -1479,6 +1487,10 @@
                 this._mentionStart !== null ||
                 !!this._mentionSpan;
             if (!hasActiveContext) return;
+            if (!this._isUserEditable()) {
+                this._closeDropdown(false);
+                return;
+            }
 
             if (this._isTextarea) {
                 if (this._el.selectionStart !== this._el.selectionEnd) {
@@ -1640,6 +1652,10 @@
 
         async _onBeforeInput(e) {
             this._takeNativeMentionEdit();
+            if (!this._isUserEditable()) {
+                this._closeDropdown(false);
+                return;
+            }
             if (e.defaultPrevented || this._isComposing || e.isComposing) return;
             this._clearNativeBoundaryMarker();
             this._nativeTriggerPending = false;
@@ -1918,6 +1934,12 @@
         async _onContentEditableInput(e) {
             if (e === this._syntheticInput) return;
             const edit = this._takeNativeMentionEdit();
+            if (!this._isUserEditable()) {
+                this._clearNativeBoundaryMarker();
+                this._closeDropdown(false);
+                this._reconcileCommittedContentEditableMentions();
+                return;
+            }
             // Provisional IME text may contain separators absent from the
             // finalized value. Replacing the token now cancels the IME range.
             if (this._isComposing || e.isComposing) {
@@ -2248,6 +2270,10 @@
         }
 
         async _onContentEditableKeydown(e) {
+            if (!this._isUserEditable()) {
+                if (this._ui.el || this._mentionSpan) this._closeDropdown(false);
+                return;
+            }
             // Do not intercept Enter, Escape or arrows while an IME owns the keys.
             if (e.defaultPrevented || e.isComposing || this._isComposing || e.keyCode === 229 || isHostShortcut(e)) return;
             const sel = window.getSelection();
@@ -3095,7 +3121,7 @@
         }
 
         _isCurrentContentEditableToken(sel = window.getSelection(), span = this._getMentionSpan(sel)) {
-            if (!sel?.isCollapsed || !this._inDOM(span) || span !== this._mentionSpan) return false;
+            if (!this._isUserEditable() || !sel?.isCollapsed || !this._inDOM(span) || span !== this._mentionSpan) return false;
             const text = span.textContent;
             const query = text.slice(this._opts.trigger.length);
             return text.startsWith(this._opts.trigger) && !this._queryHasTerminator(query) &&
@@ -3124,7 +3150,7 @@
             this._ui.render(items, 0);
             // Custom renderers can synchronously trigger another input.
             if (this._destroyed || this._ui.el !== dropdown || requestId !== this._searchSession.requestId) return;
-            if (this._isTextarea && !this._isTextareaEditable()) {
+            if (!this._isUserEditable()) {
                 this._closeDropdown();
                 return;
             }
@@ -3284,6 +3310,10 @@
         }
 
         async _searchForToken(query, { span, requireFocus = false } = {}) {
+            if (!this._isUserEditable()) {
+                this._closeDropdown(false);
+                return;
+            }
             const pending = this._search(query);
             const requestId = this._searchSession.requestId;
             const items = await pending;
@@ -3328,7 +3358,7 @@
         }
 
         async _loadMoreResults() {
-            if (this._isTextarea && !this._isTextareaEditable()) {
+            if (!this._isUserEditable()) {
                 this._closeDropdown();
                 return;
             }
@@ -3389,6 +3419,7 @@
                 } else {
                     this._ui.appendItems(newItems, prevLen, this._selectedIndex);
                 }
+                if (ownsDropdown(requestId) && !this._isUserEditable()) this._closeDropdown(false);
             } catch (err) {
                 warnSafely('MentionJS: load more failed', err);
             } finally {

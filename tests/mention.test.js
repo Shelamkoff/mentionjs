@@ -6094,6 +6094,100 @@ describe('MentionJS textarea native editability', () => {
     });
 });
 
+describe('MentionJS contenteditable native editability', () => {
+    it.each(['Enter', 'click'])('does not commit a visible suggestion by %s after a focusable rich editor becomes non-editable', async action => {
+        const editor = document.createElement('div');
+        editor.setAttribute('contenteditable', 'true');
+        editor.tabIndex = 0;
+        document.body.append(editor);
+        const onMentionSelect = vi.fn();
+        const mention = new MentionJS(editor, {
+            searchFunction: async () => [{ id: 'alice', name: 'Alice' }], onMentionSelect,
+        });
+        try {
+            editor.focus(); setCaret(editor, 0);
+            beforeInput(editor, 'insertText', '@');
+            await vi.waitFor(() => expect(document.querySelector('.mention-dropdown.active')).not.toBeNull());
+            editor.setAttribute('contenteditable', 'false');
+            expect(document.activeElement).toBe(editor);
+            if (action === 'click') document.querySelector('[role="option"]').click();
+            else {
+                const key = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+                editor.dispatchEvent(key);
+                expect(key.defaultPrevented).toBe(false);
+            }
+            expect(editor.textContent).toBe('@');
+            expect(mention.getMentions()).toEqual([]);
+            expect(onMentionSelect).not.toHaveBeenCalled();
+            expect(document.querySelector('.mention-dropdown')).toBeNull();
+        } finally { mention.destroy(); }
+    });
+    it.each(['pending', 'render', 'pagination'])('closes a non-editable rich host during %s without committing or replacing content', async stage => {
+        const editor = document.createElement('div');
+        editor.setAttribute('contenteditable', 'true');
+        editor.tabIndex = 0;
+        document.body.append(editor);
+        let complete;
+        const searchFunction = vi.fn(() => stage === 'pending'
+            ? new Promise(resolve => { complete = resolve; })
+            : Promise.resolve({ items: [{ id: 'alice', name: 'Alice' }], nextPageUrl: 'next' }));
+        const renderItem = stage === 'render' ? vi.fn(() => {
+            editor.setAttribute('contenteditable', 'false');
+            return document.createElement('div');
+        }) : null;
+        const mention = new MentionJS(editor, { searchFunction, renderItem });
+        try {
+            editor.focus(); setCaret(editor, 0);
+            beforeInput(editor, 'insertText', '@');
+            if (stage === 'pending') {
+                expect(searchFunction).toHaveBeenCalledTimes(1);
+                editor.setAttribute('contenteditable', 'false');
+                complete([{ id: 'alice', name: 'Alice' }]);
+                await new Promise(resolve => setTimeout(resolve, 0));
+            } else if (stage === 'render') {
+                await vi.waitFor(() => expect(renderItem).toHaveBeenCalledTimes(1));
+            } else {
+                await vi.waitFor(() => expect(document.querySelector('.mention-dropdown.active')).not.toBeNull());
+                const dropdown = document.querySelector('.mention-dropdown');
+                Object.defineProperties(dropdown, { clientHeight: { value: 40 }, scrollHeight: { value: 40 } });
+                editor.setAttribute('contenteditable', 'false');
+                dropdown.dispatchEvent(new WheelEvent('wheel', { deltaY: 10, bubbles: true }));
+            }
+            expect(document.querySelector('.mention-dropdown')).toBeNull();
+            expect(editor.textContent).toBe('@');
+            expect(mention.getMentions()).toEqual([]);
+            expect(searchFunction).toHaveBeenCalledTimes(1);
+            expect(beforeInput(editor, 'insertText', '@').defaultPrevented).toBe(false);
+            expect(searchFunction).toHaveBeenCalledTimes(1);
+        } finally { mention.destroy(); }
+    });
+
+    it('keeps saved identity and explicit push/clear available when a rich host is not editable, then resumes autocomplete', async () => {
+        const editor = document.createElement('div');
+        editor.setAttribute('contenteditable', 'true');
+        editor.tabIndex = 0;
+        document.body.append(editor);
+        const mention = new MentionJS(editor, { searchFunction: async () => [{ id: 'bob', name: 'Bob' }] });
+        try {
+            mention.push({ id: 'alice', name: 'Alice' });
+            editor.setAttribute('contenteditable', 'false');
+            expect(mention.getMentions()).toEqual([{ id: 'alice', name: 'Alice' }]);
+            mention.push({ id: 'carol', name: 'Carol' });
+            expect(mention.getMentions()).toEqual([{ id: 'alice', name: 'Alice' }, { id: 'carol', name: 'Carol' }]);
+            mention.clear();
+            expect(editor.textContent).toBe('');
+            expect(mention.getMentions()).toEqual([]);
+            editor.setAttribute('contenteditable', 'true');
+            editor.focus(); setCaret(editor, 0);
+            beforeInput(editor, 'insertText', '@');
+            await vi.waitFor(() => expect(document.querySelector('.mention-dropdown.active')).not.toBeNull());
+            document.querySelector('[role="option"]').click();
+            expect(mention.getMentions()).toEqual([{ id: 'bob', name: 'Bob' }]);
+        } finally { mention.destroy(); }
+    });
+
+});
+
 describe('MentionJS reconciles silent host edits before the next native textarea edit', () => {
     it.each(['assignment', 'form-reset'])(
         'does not revive a removed mention ID when typing restores its text after %s',
