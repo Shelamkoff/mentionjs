@@ -187,6 +187,24 @@
         sel.addRange(range);
     }
 
+    function removeNodeAndLocateCaret(node, preferPreviousText = false) {
+        const previous = node.previousSibling;
+        const next = node.nextSibling;
+        // A live Range remembers the exact parent and child boundary even
+        // when this was the only child of an inline formatting element.
+        const range = document.createRange();
+        range.setStartBefore(node);
+        range.collapse(true);
+        node.remove();
+        if (previous?.nodeType === Node.TEXT_NODE && (preferPreviousText || !next)) {
+            range.setStart(previous, previous.textContent.length);
+        } else if (next) {
+            range.setStartBefore(next);
+        }
+        range.collapse(true);
+        return range;
+    }
+
     class DropdownUI {
         constructor(options, id) {
             this._options = options;
@@ -2027,17 +2045,9 @@
 
                 if (spanText === this._opts.trigger) {
                     e.preventDefault();
-                    const prev = span.previousSibling;
-                    const next = span.nextSibling;
-                    span.remove();
+                    const range = removeNodeAndLocateCaret(span, true);
                     if (this._mentionSpan === span) this._mentionSpan = null;
                     this._closeDropdown();
-
-                    const range = document.createRange();
-                    if (prev?.nodeType === Node.TEXT_NODE) range.setStart(prev, prev.textContent.length);
-                    else if (next) range.setStartBefore(next);
-                    else range.setStart(this._el, 0);
-                    range.collapse(true);
                     sel.removeAllRanges();
                     sel.addRange(range);
 
@@ -2090,16 +2100,9 @@
                 if (newText.length === 0) {
                     e.preventDefault();
                     this._invalidateMentionMetadata(span);
-                    const prev = span.previousSibling;
-                    const next = span.nextSibling;
-                    span.remove();
+                    const range = removeNodeAndLocateCaret(span);
+                    if (this._mentionSpan === span) this._mentionSpan = null;
                     this._closeDropdown();
-
-                    const range = document.createRange();
-                    if (next) range.setStartBefore(next);
-                    else if (prev?.nodeType === Node.TEXT_NODE) range.setStart(prev, prev.textContent.length);
-                    else range.setStart(this._el, 0);
-                    range.collapse(true);
                     sel.removeAllRanges();
                     sel.addRange(range);
 
@@ -2852,10 +2855,10 @@
         // Forward delete at left edge of span — deletes the trigger character.
         _deleteForwardInSpan(span, spanText) {
             if (spanText === this._opts.trigger) {
-                const next = span.nextSibling;
-                span.remove();
-                if (next) setCaretBeforeNode(next);
-                else setCaretAt(this._el, this._el.childNodes.length);
+                const range = removeNodeAndLocateCaret(span);
+                const selection = window.getSelection();
+                selection.removeAllRanges();
+                selection.addRange(range);
             } else {
                 const remaining = spanText.substring(this._opts.trigger.length);
                 const tn = document.createTextNode(remaining);

@@ -271,3 +271,32 @@ describe('programmatic insertion at a formatted committed mention caret', () => 
         expect(prefix.toString()).toBe(before ? '@Bob\u00A0' : replacing ? '@Bob ' : '@Alice @Bob\u00A0');
     });
 });
+
+describe('removing a trigger-only token keeps its former editing position', () => {
+    it.each([
+        { markup: '<b>prefix </b>', nested: false, prefix: 'prefix ' },
+        { markup: '<strong><b>prefix </b></strong> tail', nested: true, prefix: 'prefix ' },
+        { markup: 'before <strong></strong> tail', nested: true, prefix: 'before ' },
+    ].flatMap(scenario => ['deleteContentBackward', 'deleteContentForward'].map(inputType => ({ ...scenario, inputType }))))(
+        '$inputType at the token boundary in $markup',
+        async ({ markup, nested, prefix, inputType }) => {
+            const { editor, instance } = createEditor(markup);
+            const parent = nested ? editor.querySelector('strong') : editor;
+            setCaret(parent, parent.childNodes.length);
+            editor.dispatchEvent(new InputEvent('beforeinput', {
+                bubbles: true, cancelable: true, inputType: 'insertText', data: '@',
+            }));
+            const token = editor.querySelector('span.mention');
+            expect(token.textContent).toBe('@');
+            setCaret(token.firstChild, inputType === 'deleteContentBackward' ? 1 : 0);
+            expect(edit(editor, inputType).defaultPrevented).toBe(true);
+            expect(editor.innerHTML).toBe(markup);
+            expect(instance.getMentions()).toEqual([]);
+            const selection = window.getSelection(), range = document.createRange();
+            expect(selection.isCollapsed).toBe(true);
+            range.selectNodeContents(editor);
+            range.setEnd(selection.anchorNode, selection.anchorOffset);
+            expect(range.toString()).toBe(prefix);
+        }
+    );
+});

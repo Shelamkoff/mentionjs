@@ -3920,6 +3920,68 @@ try {
     }
     console.log(`MentionJS ${BROWSER} ${BUNDLE} textarea editability: 2 native cases passed`);
 
+    // A trigger-only token at the edge of inline formatting must leave
+    // the same caret as an ordinary edit at its original DOM boundary.
+    for (const [markup, prefix] of [
+        ['<b>prefix </b>', 'prefix '],
+        ['<strong><b>prefix </b></strong> tail', 'prefix '],
+        ['before <strong></strong> tail', 'before '],
+    ]) for (const key of ['\uE003', '\uE017']) {
+        await execute(`
+            const editor = document.createElement('div');
+            editor.contentEditable = 'true';
+            editor.style.cssText = 'position:fixed;top:10px;left:10px;width:300px;min-height:44px;background:white';
+            document.body.append(editor);
+            const state = window.__triggerDeleteCaret = { editor };
+            state.reset = () => {
+                editor.innerHTML = arguments[0];
+                editor.focus();
+                const parent = editor.querySelector('strong') || editor;
+                const range = document.createRange();
+                range.setStart(parent, parent.childNodes.length); range.collapse(true);
+                const selection = window.getSelection();
+                selection.removeAllRanges(); selection.addRange(range);
+            };
+            state.reset();
+        `, [markup]);
+        try {
+            // Use a real native edit as the independent oracle, including
+            // each engine's own whitespace/inline normalization on typing.
+            await sendKeys('X');
+            const baseline = await execute('return window.__triggerDeleteCaret.editor.innerHTML');
+            await execute(`
+                const s = window.__triggerDeleteCaret;
+                s.reset();
+                s.instance = new MentionJS(s.editor, { debounceDelay: 0, searchFunction: async () => [] });
+            `);
+            await sendKeys('@');
+            await waitFor(() => execute('return !!window.__triggerDeleteCaret.editor.querySelector("span.mention.active")'),
+                Boolean, 'Trigger-delete fixture did not create an active span');
+            if (key === '\uE017') await execute(`
+                const token = window.__triggerDeleteCaret.editor.querySelector('span.mention');
+                const range = document.createRange(); range.setStart(token.firstChild, 0); range.collapse(true);
+                const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range);
+            `);
+            await sendKeys(key);
+            const removed = await execute(`
+                const s = window.__triggerDeleteCaret, selection = window.getSelection();
+                const prefix = document.createRange(); prefix.selectNodeContents(s.editor);
+                prefix.setEnd(selection.anchorNode, selection.anchorOffset);
+                return { html: s.editor.innerHTML, prefix: prefix.toString(),
+                    collapsed: selection.isCollapsed, mentions: s.instance.getMentions() };
+            `);
+            assert(isDeepStrictEqual(removed, { html: markup, prefix, collapsed: true, mentions: [] }),
+                'Trigger removal changed its caret: ' + JSON.stringify({ markup, prefix, key, removed }));
+            await sendKeys('X');
+            const typed = await execute('return window.__triggerDeleteCaret.editor.innerHTML');
+            assert(typed === baseline,
+                'Typing after trigger deletion diverged from native editing: ' + JSON.stringify({ markup, key, baseline, typed }));
+        } finally {
+            await execute('const s = window.__triggerDeleteCaret; s.instance?.destroy(); s.editor.remove(); delete window.__triggerDeleteCaret;');
+        }
+    }
+    console.log(`MentionJS ${BROWSER} ${BUNDLE} trigger deletion caret: 6 native cases passed`);
+
     await execute('window.__browserSmokePassed = true; return true;');
     console.log(`MentionJS ${BROWSER} ${BUNDLE} smoke tests passed`);
 } catch (error) {
