@@ -4703,6 +4703,88 @@ try {
         console.log(`MentionJS ${BROWSER} ${BUNDLE} native drag history: ${dragHistoryChecks} cases passed`);
     }
 
+    // A native insertion at the boundary of a hyperlink may escape the
+    // anchor. Autocomplete must follow that caret rather than splitting the
+    // trigger and query across the link. Mid-link insertions remain linked.
+    if (BROWSER === 'chrome') {
+        let linkBoundaryChecks = 0;
+        for (const position of ['leading','trailing','nested-leading','nested-trailing','empty-leading','empty-trailing','element-leading','element-trailing','middle','parent']) {
+            for (const commit of ['keyboard','pointer']) {
+                const initialize = async library => {
+                    await request(base + '/url','POST',{url:fixtureUrl});
+                    await execute(`
+                        const position=arguments[0], library=arguments[1], host=document.getElementById('editor');
+                        document.getElementById('textarea').style.display='none';
+                        host.style.cssText='display:block;width:550px;min-height:180px;font:20px/32px monospace;white-space:pre-wrap;';
+                        const text=position==='middle'?'hello ,tail':'hello ';
+                        const markup=position.startsWith('nested')?'<strong>'+text+'</strong>':text;
+                        host.innerHTML='<span><span class="mention" data-mention-id="bob" data-mention-name="Bob">@Bob</span> </span>'+
+                            '<a id="link" href="#local" title="keep">'+markup+'</a>'+
+                            '<span> after <span class="mention" data-mention-id="dana" data-mention-name="Dana">@Dana</span></span>';
+                        host.focus();
+                        const link=host.querySelector('a');
+                        const textNode=position.startsWith('nested')?link.firstChild.firstChild:link.firstChild;
+                        if(position.startsWith('empty')||position.startsWith('element'))
+                            link.insertBefore(document.createTextNode(''),position.endsWith('leading')?textNode:null);
+                        getSelection().collapse(position==='parent'?host:position.startsWith('element')?link:textNode,
+                            position==='parent'?2:position.startsWith('element')?1:position.endsWith('leading')?0:6);
+                        const s=window.__linkBoundary={host,link,queries:[],selected:[],events:[]};
+                        host.addEventListener('beforeinput',e=>s.events.push({data:e.data,trusted:e.isTrusted}));
+                        if(library)s.instance=new MentionJS(host,{debounceDelay:0,
+                            searchFunction:async query=>{s.queries.push(query);return [{id:'carl',name:'Carl'}]},
+                            onMentionSelect:data=>s.selected.push(data)});
+                    `,[position,library]);
+                };
+                const read=()=>execute(`
+                    const s=window.__linkBoundary,sel=getSelection(),prefix=document.createRange();
+                    prefix.selectNodeContents(s.host);prefix.setEnd(sel.anchorNode,sel.anchorOffset);
+                    return {text:s.host.textContent,link:s.link.textContent,href:s.link.getAttribute('href'),
+                        title:s.link.title,prefix:prefix.toString(),queries:s.queries,selected:s.selected,
+                        mentions:s.instance?.getMentions()??[],events:s.events,focused:document.activeElement===s.host};
+                `);
+                const normalize=text=>text.replaceAll('\u00a0',' ');
+                await initialize(false);
+                await sendKeys('@Ca');
+                const native=await read();
+                await initialize(true);
+                await sendKeys('@Ca');
+                const typed=await waitFor(read,state=>state.queries.includes('Ca'),
+                    'Native hyperlink boundary lost the active query: '+position);
+                await waitFor(()=>execute('return !!document.querySelector(".mention-dropdown.active [data-index]")'),
+                    Boolean,'Hyperlink boundary suggestions unavailable');
+                assert(['text','link','prefix'].every(key=>normalize(typed[key])===normalize(native[key])) &&
+                    typed.events.some(e=>e.data==='@'&&e.trusted),
+                    'Trigger did not follow native hyperlink placement: '+JSON.stringify({position,native,typed}));
+                if(commit==='keyboard')await sendKeys('\uE007');
+                else {
+                    const point=await execute(`
+                        const {x,y,width,height}=document.querySelector('.mention-dropdown.active [data-index]').getBoundingClientRect();
+                        return {x:Math.round(x+width/2),y:Math.round(y+height/2)};
+                    `);
+                    await request(base+'/actions','POST',{actions:[{type:'pointer',id:'mouse',parameters:{pointerType:'mouse'},
+                        actions:[{type:'pointerMove',origin:'viewport',duration:0,...point},
+                            {type:'pointerDown',button:0},{type:'pointerUp',button:0}]}]});
+                }
+                const saved=await waitFor(read,state=>state.selected.length===1,'Hyperlink mention did not commit');
+                const mentions=[{id:'bob',name:'Bob'},{id:'carl',name:'Carl'},{id:'dana',name:'Dana'}];
+                const expected=normalize(native.text).replace('@Ca','@Carl');
+                assert(isDeepStrictEqual(saved.mentions,mentions)&&isDeepStrictEqual(saved.selected,[mentions[1]])&&
+                    saved.focused&&saved.href==='#local'&&saved.title==='keep'&&
+                    normalize(saved.link)===normalize(native.link).replace('@Ca','@Carl')&&
+                    [expected,expected.replace('@Carlhello','@Carl hello')].includes(normalize(saved.text)),
+                    'Hyperlink commit changed surrounding content: '+JSON.stringify({position,commit,native,saved}));
+                await sendKeys('X');
+                const after=await read(),before=normalize(saved.text),i=normalize(saved.prefix).length;
+                assert(normalize(after.text)===before.slice(0,i)+'X'+before.slice(i)&&
+                    isDeepStrictEqual(after.mentions,mentions)&&after.href==='#local',
+                    'Subsequent native edit lost hyperlink or mention metadata: '+JSON.stringify(after));
+                await execute('window.__linkBoundary.instance.destroy()');
+                linkBoundaryChecks++;
+            }
+        }
+        console.log(`MentionJS ${BROWSER} ${BUNDLE} native hyperlink boundaries: ${linkBoundaryChecks} cases passed`);
+    }
+
     await execute('window.__browserSmokePassed = true; return true;');
     console.log(`MentionJS ${BROWSER} ${BUNDLE} smoke tests passed`);
 } catch (error) {

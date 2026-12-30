@@ -1818,8 +1818,9 @@
 
             if (e.inputType === 'insertText' && e.data === this._opts.trigger) {
                 if (!this._canInsertMentionHere(sel)) return;
-                if (!e.cancelable) {
-                    // Let the browser insert normally; adopt its trigger on input.
+                if (!e.cancelable || this._isHyperlinkEdge(sel)) {
+                    // At a link boundary the browser can move the native insertion
+                    // outside the link. Adopt the trigger where it actually lands.
                     this._nativeTriggerPending = true;
                     return;
                 }
@@ -3107,6 +3108,28 @@
         _canInsertMentionHere(sel) {
             const charBefore = this._charBeforeCaret(sel);
             return charBefore === null || /[\s\u00A0]/.test(charBefore);
+        }
+
+        _isHyperlinkEdge(sel) {
+            if (!sel.isCollapsed) return false;
+            const { startContainer: container, startOffset: offset } = sel.getRangeAt(0);
+            const element = container.nodeType === Node.ELEMENT_NODE ? container : container.parentElement;
+            const link = element?.closest('a[href]');
+            if (!link || link === this._el || !this._ownsEditingNode(link)) return false;
+
+            const noContent = (node, direction) => {
+                while (node?.nodeType === Node.TEXT_NODE && node.length === 0) node = node[direction];
+                return !node;
+            };
+            // Range insertions can leave empty text siblings at a visual edge.
+            const isText = container.nodeType === Node.TEXT_NODE;
+            let atStart = isText ? offset === 0 : noContent(container.childNodes[offset - 1], 'previousSibling');
+            let atEnd = isText ? offset === container.length : noContent(container.childNodes[offset], 'nextSibling');
+            for (let node = container; node !== link && (atStart || atEnd); node = node.parentNode) {
+                atStart &&= noContent(node.previousSibling, 'previousSibling');
+                atEnd &&= noContent(node.nextSibling, 'nextSibling');
+            }
+            return atStart || atEnd;
         }
 
         _adoptNativeTriggerAtCaret(sel) {

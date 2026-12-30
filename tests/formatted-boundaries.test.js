@@ -426,3 +426,48 @@ it('retires clones of an edited, pending mention with no provisional ID after a 
     expect(editor.querySelector('span.mention, span.active, [data-mentionjs-token]')).toBeNull();
     expect(instance.getMentions()).toEqual([]);
 });
+
+describe('native hyperlink trigger boundaries', () => {
+    it.each(['leading', 'trailing', 'nested', 'empty-leading', 'empty-trailing', 'element-leading', 'element-trailing'])('adopts a trigger at the native %s link boundary', async position => {
+        const { editor, instance } = createEditor(
+            `<span>${mention('bob', 'Bob')} </span><a href="#local">${position === 'nested' ? '<strong>hello </strong>' : 'hello '}</a><span> after ${mention('dana', 'Dana')}</span>`
+        );
+        const link = editor.querySelector('a');
+        const text = position === 'nested' ? link.firstChild.firstChild : link.firstChild;
+        const leading = position.endsWith('leading');
+        if (position.startsWith('empty') || position.startsWith('element')) {
+            link.insertBefore(document.createTextNode(''), leading ? text : null);
+        }
+        if (position.startsWith('element')) setCaret(link, 1);
+        else setCaret(text, leading ? 0 : text.length);
+        const before = new InputEvent('beforeinput', {
+            bubbles: true, cancelable: true, inputType: 'insertText', data: '@',
+        });
+        editor.dispatchEvent(before);
+        expect(before.defaultPrevented).toBe(false);
+
+        // Browsers can place the native insert outside a hyperlink at its edge.
+        const native = document.createTextNode('@');
+        link.parentNode.insertBefore(native, leading ? link : link.nextSibling);
+        setCaret(native, 1);
+        editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: '@' }));
+        expect(editor.querySelector('.mention.active')?.textContent).toBe('@');
+        expect(link.querySelector('.mention')).toBeNull();
+        expect(link.textContent).toBe('hello ');
+        expect(link.getAttribute('href')).toBe('#local');
+        expect(instance.getMentions()).toEqual([{ id: 'bob', name: 'Bob' }, { id: 'dana', name: 'Dana' }]);
+    });
+
+    it.each(['middle', 'not-hyperlink'])('maintains direct trigger insertion for %s', position => {
+        const { editor } = createEditor(position === 'middle' ?
+            '<a href="#local">hello world</a>' : '<a>hello </a>');
+        const link = editor.querySelector('a');
+        setCaret(link.firstChild, 6);
+        const before = new InputEvent('beforeinput', {
+            bubbles: true, cancelable: true, inputType: 'insertText', data: '@',
+        });
+        editor.dispatchEvent(before);
+        expect(before.defaultPrevented).toBe(true);
+        expect(link.querySelector('.mention.active')?.textContent).toBe('@');
+    });
+});
