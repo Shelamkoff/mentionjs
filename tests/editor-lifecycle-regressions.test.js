@@ -1682,3 +1682,86 @@ it.each(['textarea', 'contenteditable'])('selects the owning %s suggestion when 
     badge.click();
     expect(instance.getMentions().map(({ name }) => name)).toEqual(['Bob']);
 });
+
+it.each(['textarea','contenteditable'])('repositions an above-placed %s dropdown when late custom content changes size', async mode => {
+    const observers=[];
+    class ResizeObserver {
+        constructor(callback) { this.callback=callback;this.targets=new Set();this.disconnect=vi.fn(()=>this.targets.clear());observers.push(this); }
+        observe(target) { this.targets.add(target); }
+        unobserve(target) { this.targets.delete(target); }
+        deliver(target) { if(this.targets.has(target))this.callback([{target}],this); }
+    }
+    vi.stubGlobal('ResizeObserver',ResizeObserver);
+    vi.stubGlobal('innerHeight',600);
+    const host=makeHost(mode);
+    const searchFunction=vi.fn(async()=>[{id:'alice',name:'Alice'}]);
+    const renderItem=()=>{const row=document.createElement('div');row.textContent='Alice';return row;};
+    try {
+        instance=new MentionJS(host,{debounceDelay:0,searchFunction,renderItem});
+        typeTrigger(host);
+        await vi.waitFor(()=>expect(document.querySelector('.mention-dropdown.active')).not.toBeNull());
+        const list=document.querySelector('.mention-dropdown.active'),row=list.querySelector('[data-index]');
+        const anchor=mode==='textarea'?host:host.querySelector('span.mention.active');
+        vi.spyOn(anchor,'getBoundingClientRect').mockImplementation(()=>({left:20,top:545,right:200,bottom:571,width:180,height:26}));
+        let height=65;
+        vi.spyOn(list,'getBoundingClientRect').mockImplementation(()=>{
+            const top=parseFloat(list.style.top)||0,left=parseFloat(list.style.left)||0;
+            return {left,top,right:left+220,bottom:top+height,width:220,height};
+        });
+        observers[0].deliver(host);
+        await vi.waitFor(()=>expect(parseFloat(list.style.top)).toBeGreaterThan(300));
+        const firstTop=parseFloat(list.style.top),selectedId=host.getAttribute('aria-activedescendant');
+        height=215;
+        // A rendered row or the popup itself expands independently of the editor.
+        observers[0].deliver(list);
+        await vi.waitFor(()=>expect(parseFloat(list.style.top)).toBe(firstTop-150));
+        height=65;
+        observers[0].deliver(row);
+        await vi.waitFor(()=>expect(parseFloat(list.style.top)).toBe(firstTop));
+        expect(host.getAttribute('aria-activedescendant')).toBe(selectedId);
+        expect(searchFunction).toHaveBeenCalledTimes(1);
+        host.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+        expect(instance.getMentions()).toHaveLength(1);
+        expect(observers[0].targets.size).toBe(0);
+        expect(observers[0].disconnect).toHaveBeenCalledTimes(1);
+    } finally { instance?.destroy();instance=null;vi.unstubAllGlobals();vi.restoreAllMocks(); }
+});
+
+it('observes natural row sizes through loading and pagination, releasing retired rows', async () => {
+    const observers=[];
+    class ResizeObserver {
+        constructor(callback) { this.callback=callback;this.targets=new Set();observers.push(this); }
+        observe(target) { this.targets.add(target); }
+        unobserve(target) { this.targets.delete(target); }
+        disconnect() { this.targets.clear(); }
+    }
+    vi.stubGlobal('ResizeObserver',ResizeObserver);
+    const host=makeHost('textarea'),load=Promise.withResolvers();
+    const searchFunction=vi.fn(async(_query,next)=>next?load.promise:{items:[{id:'one',name:'One'}],nextPageUrl:'/next'});
+    try {
+        instance=new MentionJS(host,{debounceDelay:0,searchFunction});
+        typeTrigger(host);
+        await vi.waitFor(()=>expect(document.querySelector('.mention-dropdown.active')).not.toBeNull());
+        const list=document.querySelector('.mention-dropdown.active'),first=list.querySelector('[data-index]');
+        expect(observers[0].targets).toEqual(new Set([host,list,first]));
+        Object.defineProperties(list, {
+            scrollHeight: { configurable:true,value:52 },
+            clientHeight: { configurable:true,value:20 },
+        });
+        list.scrollTop=32;
+        list.dispatchEvent(new Event('scroll'));
+        await vi.waitFor(()=>expect(list.querySelector('.mention-loading')).not.toBeNull());
+        const loader=list.querySelector('.mention-loading');
+        expect(observers[0].targets.has(loader)).toBe(true);
+        load.resolve({items:[{id:'two',name:'Two'}],nextPageUrl:null});
+        await vi.waitFor(()=>expect(list.querySelectorAll('[data-index]')).toHaveLength(2));
+        const second=list.querySelector('[data-index="1"]');
+        expect(observers[0].targets).toEqual(new Set([host,list,first,second]));
+        host.value='@New';host.setSelectionRange(4,4);
+        host.dispatchEvent(new Event('input',{bubbles:true}));
+        await vi.waitFor(()=>expect(list.querySelector('[data-index]')).not.toBe(first));
+        expect(observers[0].targets).toEqual(new Set([host,list,list.querySelector('[data-index]')]));
+        instance.destroy();instance=null;
+        expect(observers[0].targets.size).toBe(0);
+    } finally { instance?.destroy();instance=null;vi.unstubAllGlobals();vi.restoreAllMocks(); }
+});

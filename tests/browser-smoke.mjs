@@ -4830,6 +4830,87 @@ try {
         console.log(`MentionJS ${BROWSER} ${BUNDLE} native selected deletion history: ${selectionDeleteHistoryChecks} cases passed`);
     }
 
+    // A custom row's native image can gain intrinsic dimensions after the
+    // popup is already positioned. Resize the visible box without displacing
+    // its caret anchor or leaving its selected row inaccessible.
+    if (BROWSER==='chrome') {
+        let lateRowChecks=0;
+        for(const editor of ['textarea','editor']){
+            for(const position of ['above','below','capped','right']){
+                await request(base+'/url','POST',{url:fixtureUrl});
+                await execute(`
+                    const [editor,position]=arguments,host=document.getElementById(editor);
+                    document.getElementById(editor==='textarea'?'editor':'textarea').style.display='none';
+                    const top=position==='above'?innerHeight-55:position==='capped'?innerHeight-250:70;
+                    const left=position==='right'?innerWidth-55:15;
+                    host.style.cssText='position:absolute;display:block;box-sizing:border-box;font:18px/22px monospace;white-space:pre-wrap;padding:4px;border:1px solid;top:'+top+'px;left:'+left+'px;height:40px;width:'+(position==='right'?50:360)+'px';
+                    host.focus();
+                    const s=window.__lateRow={host,load:[],calls:[],selected:[],resizeErrors:[]};
+                    window.addEventListener('error',e=>{if(e.message.includes('ResizeObserver'))s.resizeErrors.push(e.message)});
+                    s.instance=new MentionJS(host,{debounceDelay:0,
+                        searchFunction:async query=>{s.calls.push(query);return query==='Ca'?[{id:'carl',name:'Carl'}]:[]},
+                        renderItem(data){
+                            const row=document.createElement('div'),label=document.createElement('span'),img=document.createElement('img');
+                            label.textContent=data.name;img.alt='';img.style.cssText='flex-shrink:0;max-width:'+(position==='right'?320:140)+'px';
+                            if(position==='capped'){
+                                const bottom=editor==='textarea'?host.getBoundingClientRect().top+26:
+                                    host.querySelector('span.mention.active').getBoundingClientRect().bottom;
+                                row.style.cssText='box-sizing:border-box;min-height:'+Math.max(0,Math.floor(innerHeight-10-bottom-4)-1)+'px';
+                            }
+                            img.addEventListener('load',event=>s.load.push({trusted:event.isTrusted,width:img.naturalWidth,height:img.naturalHeight}));
+                            row.append(label,img);return row;
+                        },
+                        onMentionSelect:data=>s.selected.push(data),
+                    });
+                `,[editor,position]);
+                await sendKeys('@Ca');
+                const read=()=>execute(`
+                    const s=window.__lateRow,list=document.querySelector('.mention-dropdown.active'),rect=list?.getBoundingClientRect(),host=s.host.getBoundingClientRect(),img=list?.querySelector('[data-index] img');
+                    return {rect:rect&&{top:rect.top,bottom:rect.bottom,left:rect.left,right:rect.right,height:rect.height,width:rect.width},
+                        opacity:list&&getComputedStyle(list).opacity,hostTop:host.top,viewportHeight:innerHeight,viewportWidth:innerWidth,
+                        active:s.host.getAttribute('aria-activedescendant'),load:s.load,calls:s.calls,selected:s.selected,resizeErrors:s.resizeErrors,
+                        mentions:s.instance.getMentions(),natural:img?.naturalHeight,focused:document.activeElement===s.host};
+                `);
+                const initial=await waitFor(read,r=>r?.rect&&r.opacity==='1'&&r.active,'Initial custom row unavailable');
+                const aligned=(r,above)=>r.rect.top>=9&&r.rect.bottom<=r.viewportHeight-9&&r.rect.left>=9&&r.rect.right<=r.viewportWidth-9&&
+                    (above?r.rect.bottom<=r.hostTop+10:r.rect.top>=r.hostTop+15);
+                assert(aligned(initial,position==='above'),'Initial dynamic row not anchored: '+JSON.stringify(initial));
+                if(position==='capped')assert(Math.abs(initial.rect.bottom-(initial.viewportHeight-10))<2,'Initial row did not fill below cap');
+                const [width,height]=position==='right'?[320,80]:position==='capped'?[140,300]:[140,190];
+                await execute(`
+                    const [width,height]=arguments,img=document.querySelector('.mention-dropdown.active [data-index] img');
+                    img.src='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="'+width+'" height="'+height+'"><rect width="100%" height="100%" fill="#4285f4"/></svg>');
+                `,[width,height]);
+                const grown=await waitFor(read,r=>r.natural===height&&r.load.length===1&&aligned(r,['above','capped'].includes(position))&&r.rect.height>initial.rect.height,
+                    'Late custom image escaped anchored popup: '+position);
+                assert(grown.load[0].trusted&&grown.active===initial.active&&isDeepStrictEqual(grown.calls,initial.calls)&&grown.resizeErrors.length===0,
+                    'Late resize restarted query or changed the selected row: '+JSON.stringify(grown));
+                if(position==='right')assert(grown.rect.width>initial.rect.width&&grown.rect.left<initial.rect.left,'Late width growth did not clamp');
+                if(position==='above'||position==='below'){
+                    await execute('document.querySelector(".mention-dropdown.active [data-index] img").remove()');
+                    const shrunk=await waitFor(read,r=>r.rect&&Math.abs(r.rect.height-initial.rect.height)<1&&
+                        Math.abs(r.rect.top-initial.rect.top)<1&&aligned(r,position==='above'),'Shrunk custom row did not re-anchor');
+                    assert(shrunk.active===initial.active&&shrunk.resizeErrors.length===0,'Shrinking row retired selection');
+                    await sendKeys('\uE007');
+                } else {
+                    const point=await execute(`
+                        const list=document.querySelector('.mention-dropdown.active'),r=list.querySelector('[data-index]').getBoundingClientRect(),box=list.getBoundingClientRect();
+                        return {x:Math.round(Math.max(r.left,box.left)+20),y:Math.round(Math.max(r.top,box.top)+20)};
+                    `);
+                    await request(base+'/actions','POST',{actions:[{type:'pointer',id:'mouse',parameters:{pointerType:'mouse'},
+                        actions:[{type:'pointerMove',origin:'viewport',duration:0,...point},
+                            {type:'pointerDown',button:0},{type:'pointerUp',button:0}]}]});
+                }
+                const committed=await waitFor(read,r=>r.selected.length===1,'Resized row could not be selected');
+                assert(isDeepStrictEqual(committed.selected,[{id:'carl',name:'Carl'}])&&committed.mentions[0]?.id==='carl'&&
+                    committed.focused&&!committed.rect&&committed.resizeErrors.length===0,'Resized row committed wrong mention');
+                await execute('window.__lateRow.instance.destroy()');
+                lateRowChecks++;
+            }
+        }
+        console.log(`MentionJS ${BROWSER} ${BUNDLE} late native custom row dimensions: ${lateRowChecks} cases passed`);
+    }
+
     await execute('window.__browserSmokePassed = true; return true;');
     console.log(`MentionJS ${BROWSER} ${BUNDLE} smoke tests passed`);
 } catch (error) {

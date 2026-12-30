@@ -1597,34 +1597,74 @@
             document.addEventListener('scroll', this._h.reposition, { passive: true, capture: true });
             window.addEventListener('resize', this._h.reposition, { passive: true });
 
-            // Resizing an editor can change its wrapped trigger without a
-            // window resize or scroll. Observe its content box only while
-            // this dropdown owns positioning; the existing listeners are
-            // the fallback in browsers without ResizeObserver.
+            // The editor can wrap its trigger, and custom results can change
+            // their dimensions after rendering (for example after image load).
+            // Both belong to the current dropdown's positioning lifetime.
             const dropdown = this._ui.el;
             if (!dropdown || typeof window.ResizeObserver !== 'function') return;
-            const binding = { observer: null };
+            const binding = { observer: null, targets: new Set() };
             this._h.editorResize = binding;
             try {
-                binding.observer = new window.ResizeObserver(() => {
+                binding.observer = new window.ResizeObserver(entries => {
                     if (this._h.editorResize !== binding || this._destroyed ||
                         this._ui.el !== dropdown || !dropdown.classList.contains('active') ||
-                        !this._el.isConnected) return;
+                        !this._el.isConnected || !entries.some(entry => binding.targets.has(entry.target))) return;
+                    // Existing frame scheduling coalesces notifications and
+                    // measures outside the ResizeObserver delivery cycle.
                     this._repositionDropdown();
                 });
-                if (this._h.editorResize === binding) binding.observer.observe(this._el);
-                // A synchronous polyfill may finish registration after the
-                // host has already closed or destroyed this instance.
-                if (this._h.editorResize !== binding) this._disconnectEditorResize(binding.observer);
             } catch (error) {
-                if (this._h.editorResize === binding) this._h.editorResize = null;
-                this._disconnectEditorResize(binding.observer);
-                warnSafely('MentionJS: editor resize observation failed', error);
+                this._failResizeObservation(binding, error);
+                return;
             }
+            this._syncResizeTargets(binding);
         }
 
-        _disconnectEditorResize(observer) {
-            try { observer?.disconnect(); }
+        _syncResizeTargets(binding = this._h.editorResize) {
+            if (!binding?.observer) return;
+            const { observer, targets } = binding;
+            const owns = () => this._h.editorResize === binding;
+            const dropdown = this._ui.el;
+            if (owns() && dropdown) {
+                // A capped popup may keep the same box while a row grows.
+                // Observe its direct children too, without retaining retired
+                // rows or changing custom renderer markup.
+                const rows = typeof observer.unobserve === 'function' ? dropdown.children : [];
+                const current = new Set([this._el, dropdown, ...rows]);
+                try {
+                    for (const target of targets) {
+                        if (!owns()) break;
+                        if (!current.has(target)) {
+                            targets.delete(target);
+                            observer.unobserve(target);
+                        }
+                    }
+                    for (const target of current) {
+                        if (!owns()) break;
+                        if (!targets.has(target)) {
+                            targets.add(target);
+                            observer.observe(target);
+                        }
+                    }
+                } catch (error) {
+                    this._failResizeObservation(binding, error);
+                    return;
+                }
+            }
+            // A synchronous polyfill may finish observing after the host
+            // has already closed or destroyed this instance.
+            if (!owns()) this._disconnectEditorResize(binding);
+        }
+
+        _failResizeObservation(binding, error) {
+            if (this._h.editorResize === binding) this._h.editorResize = null;
+            this._disconnectEditorResize(binding);
+            warnSafely('MentionJS: editor resize observation failed', error);
+        }
+
+        _disconnectEditorResize(binding) {
+            binding?.targets.clear();
+            try { binding?.observer?.disconnect(); }
             catch (error) { warnSafely('MentionJS: editor resize cleanup failed', error); }
         }
 
@@ -1639,7 +1679,7 @@
                     window.removeEventListener('resize', reposition);
                 }
             } finally {
-                this._disconnectEditorResize(binding?.observer);
+                this._disconnectEditorResize(binding);
             }
         }
 
@@ -3410,6 +3450,8 @@
             this._ui.render(items, 0);
             // Custom renderers can synchronously trigger another input.
             if (this._destroyed || this._ui.el !== dropdown || requestId !== this._searchSession.requestId) return;
+            this._syncResizeTargets();
+            if (this._destroyed || this._ui.el !== dropdown || requestId !== this._searchSession.requestId) return;
             if (!this._isUserEditable()) {
                 this._closeDropdown();
                 return;
@@ -3640,6 +3682,7 @@
             // renderLoading may start a new query that reuses the same node.
             const owner = this._searchSession.requestId;
             this._ui.showLoading();
+            if (ownsDropdown(owner)) this._syncResizeTargets();
             if (!ownsDropdown(owner)) {
                 this._searchSession.finishLoadingMore(loadingGeneration);
                 return;
@@ -3679,6 +3722,7 @@
                 } else {
                     this._ui.appendItems(newItems, prevLen, this._selectedIndex);
                 }
+                if (ownsDropdown(requestId)) this._syncResizeTargets();
                 if (ownsDropdown(requestId) && !this._isUserEditable()) this._closeDropdown(false);
             } catch (err) {
                 warnSafely('MentionJS: load more failed', err);
@@ -3686,6 +3730,7 @@
                 if (this._searchSession.finishLoadingMore(loadingGeneration)) {
                     const requestId = this._searchSession.requestId;
                     this._ui.hideLoading();
+                    if (ownsDropdown(requestId)) this._syncResizeTargets();
                     // A custom loader's removal can also replace the query.
                     // Measure the final row set only for the current token.
                     try {
