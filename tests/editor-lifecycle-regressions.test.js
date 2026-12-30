@@ -1614,3 +1614,40 @@ it('disconnects even a late resize registration during reentrant editor destruct
         vi.unstubAllGlobals();
     }
 });
+
+it.each(['textarea', 'contenteditable'])('keeps %s custom row content separate from the pagination indicator', async mode => {
+    const host = makeHost(mode);
+    const page = Promise.withResolvers();
+    const card = document.createElement('div');
+    const avatarStatus = document.createElement('span');
+    avatarStatus.className = 'mention-loading';
+    avatarStatus.textContent = 'Loading avatar';
+    card.append(avatarStatus);
+    const indicator = document.createElement('div');
+    indicator.textContent = 'Loading more results';
+    const renderLoading = vi.fn(() => indicator);
+    instance = new MentionJS(host, {
+        debounceDelay: 0,
+        searchFunction: (_query, next) => next ? page.promise : {
+            items: [{ id: 1, name: 'Alice' }], nextPageUrl: '/next',
+        },
+        renderItem: data => data.id === 1 ? card : document.createElement('div'),
+        renderLoading,
+    });
+    typeTrigger(host);
+    await vi.waitFor(() => expect(card.closest('.mention-dropdown.active')).not.toBeNull());
+    const list = card.parentElement;
+    // JSDOM has no native layout; the visible row's keyboard interaction is the public seam.
+    card.scrollIntoView = () => {};
+    host.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+    expect(renderLoading).toHaveBeenCalledTimes(1);
+    expect(indicator.parentElement).toBe(list);
+    expect(avatarStatus.parentElement).toBe(card);
+    page.resolve({ items: [{ id: 2, name: 'Bob' }], nextPageUrl: null });
+    await vi.waitFor(() => expect(list.querySelectorAll('[role="option"]')).toHaveLength(2));
+    expect(indicator.isConnected).toBe(false);
+    expect(avatarStatus.parentElement).toBe(card);
+    expect(card.parentElement).toBe(list);
+    host.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    expect(instance.getMentions()[0].name).toBe('Alice');
+});

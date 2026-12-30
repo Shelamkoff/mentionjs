@@ -333,16 +333,17 @@
 
         showLoading() {
             const root = this._el;
-            if (!root || root.querySelector('.mention-loading')) return;
+            const layout = this._layout;
+            if (!root || !layout || layout.loader) return;
 
             if (this._options.renderLoading) {
-                const layout = this._layout;
                 const custom = this._safeRender('renderLoading');
                 if (this._el !== root || this._layout !== layout) return;
                 if (custom instanceof HTMLElement) {
                     if (!custom.classList.contains('mention-loading')) custom.classList.add('mention-loading');
                     if (!custom.hasAttribute('role')) custom.setAttribute('role', 'status');
                     custom.setAttribute('aria-live', 'polite');
+                    layout.loader = custom;
                     root.appendChild(custom);
                     return;
                 }
@@ -352,13 +353,18 @@
             loader.setAttribute('role', 'status');
             loader.setAttribute('aria-live', 'polite');
             loader.appendChild(createStatusRow('mention-item', '⏳', 'Loading...'));
+            layout.loader = loader;
             root.appendChild(loader);
         }
 
         hideLoading() {
-            if (!this._el) return;
-            const loader = this._el.querySelector('.mention-loading');
-            if (loader) loader.remove();
+            const layout = this._layout;
+            const loader = layout?.loader;
+            if (!loader) return;
+            // Custom results can contain their own loading UI. Remove only
+            // the indicator mounted for this layout and still owned by it.
+            layout.loader = null;
+            if (loader.parentElement === this._el) loader.remove();
         }
 
         _discardLayout() {
