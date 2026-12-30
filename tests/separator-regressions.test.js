@@ -167,6 +167,7 @@ describe('separator lookup respects editing boundaries', () => {
     it.each(['push', 'select'].flatMap(mode => [
         '<br>,tail',
         '<em><br>,tail</em>',
+        '<em><img alt="badge">,tail</em>',
         '<em><strong><br> tail</strong></em>',
         '<div>,tail</div>',
         '<div> tail</div>',
@@ -317,4 +318,41 @@ describe('temporary native punctuation boundary ownership', () => {
         expect(mention.getAttribute('contenteditable')).toBeNull();
         expect(editor.textContent).toBe('@Alice,tail');
     });
+});
+
+describe('separator across the end of inline formatting', () => {
+    it.each(['push', 'select'].flatMap(mode => [',tail', ' tail'].map(text => [mode, text])))(
+        '%s preserves existing separator in %j', async (mode, text) => {
+            const editor = document.createElement('div');
+            editor.setAttribute('contenteditable', 'true');
+            editor.innerHTML = '<strong>prefix </strong><em></em>';
+            const suffix = document.createTextNode(text);
+            editor.lastChild.append(suffix);
+            document.body.append(editor);
+            const instance = new MentionJS(editor, {
+                searchFunction: async () => [{ id: 7, name: 'Alice' }],
+            });
+            instances.push(instance);
+            editor.focus();
+            const prefix = editor.firstChild.firstChild;
+            setCaret(prefix, prefix.length);
+            if (mode === 'push') {
+                instance.push({ id: 7, name: 'Alice' });
+            } else {
+                editor.dispatchEvent(new InputEvent('beforeinput', {
+                    bubbles: true, cancelable: true, inputType: 'insertText', data: '@',
+                }));
+                await vi.waitFor(() => {
+                    expect(document.querySelector('[role="option"]')).not.toBeNull();
+                });
+                editor.dispatchEvent(new KeyboardEvent('keydown', {
+                    key: 'Enter', bubbles: true, cancelable: true,
+                }));
+            }
+            expect(editor.textContent).toBe('prefix @Alice' + text);
+            expect(instance.getMentions()).toEqual([{ id: '7', name: 'Alice' }]);
+            expect(window.getSelection().anchorNode).toBe(suffix);
+            expect(window.getSelection().anchorOffset).toBe(text.startsWith(' ') ? 1 : 0);
+        }
+    );
 });

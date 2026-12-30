@@ -1709,7 +1709,7 @@
                         !edge.hasAttribute('data-mention-id') ||
                         !edge.hasAttribute('data-mention-name') ||
                         edge.textContent !== this._opts.trigger + edge.dataset.mentionName ||
-                        this._findAdjacentSeparatorText(edge.nextSibling) !== text ||
+                        this._findAdjacentSeparatorText(edge) !== text ||
                         explicitEditableState(edge) === false) return null;
                     return edge;
                 }
@@ -2286,7 +2286,7 @@
             span.dataset.mentionName = data.name;
             span.removeAttribute('id');
 
-            const nextText = this._findAdjacentSeparatorText(span.nextSibling);
+            const nextText = this._findAdjacentSeparatorText(span);
             const separatorKind = followingSeparator(nextText?.textContent ?? '');
 
             if (separatorKind === 'space') {
@@ -2609,10 +2609,24 @@
             return null;
         }
 
-        _findAdjacentSeparatorText(node) {
-            // A separator is adjacent only until the first editing boundary.
-            const edge = this._findEdgeEditableNode(node, false, true);
+        _findAdjacentSeparatorText(mention) {
+            const edge = this._followingInlineEdge(mention);
             return edge?.nodeType === Node.TEXT_NODE ? edge : null;
+        }
+
+        _followingInlineEdge(node) {
+            // Range.insertNode can leave empty text siblings. Continue through
+            // inline formatting, but not past a visible unit or editing boundary.
+            for (let current = node; current && current !== this._el; current = current.parentNode) {
+                for (let next = current.nextSibling; next; next = next.nextSibling) {
+                    const edge = this._findEdgeEditableNode(next, false, true);
+                    if (edge) return edge;
+                }
+                const parent = current.parentElement;
+                if (!parent || parent === this._el || this._isBlockBoundaryElement(parent) ||
+                    explicitEditableState(parent) === false) break;
+            }
+            return null;
         }
 
         // Boundary operations must stop at the nearest visible editing unit.
@@ -2625,7 +2639,8 @@
             }
             if (node.nodeType !== Node.ELEMENT_NODE) return null;
             if (node.tagName === 'BR' || explicitEditableState(node) === false ||
-                (stopAtBlock && this._isBlockBoundaryElement(node))) return node;
+                (stopAtBlock && (this._isBlockBoundaryElement(node) ||
+                    node.matches('img, input, video, audio, canvas, svg, iframe, object, embed, select, textarea')))) return node;
 
             const children = node.childNodes;
             if (fromEnd) {
@@ -2861,19 +2876,8 @@
         }
 
         _hasFollowingInlineContent(node) {
-            for (let current = node; current && current !== this._el; current = current.parentNode) {
-                for (let next = current.nextSibling; next; next = next.nextSibling) {
-                    const edge = this._findEdgeEditableNode(next, false, true);
-                    if (edge) return edge.tagName === 'BR' || !this._isBlockBoundaryElement(edge);
-                    if (next.nodeType === Node.ELEMENT_NODE &&
-                        next.matches('img, input, video, audio, canvas, svg, iframe, object, embed, select, textarea')) {
-                        return true;
-                    }
-                }
-                const parent = current.parentNode;
-                if (!parent || parent === this._el || this._isBlockBoundaryElement(parent)) break;
-            }
-            return false;
+            const edge = this._followingInlineEdge(node);
+            return !!edge && (edge.tagName === 'BR' || !this._isBlockBoundaryElement(edge));
         }
 
         _insertBr(sel, ensureTrailingCaret = false) {
@@ -3402,7 +3406,7 @@
                     this._el.appendChild(span);
                 }
 
-                const nextText = this._findAdjacentSeparatorText(span.nextSibling);
+                const nextText = this._findAdjacentSeparatorText(span);
                 const separatorKind = followingSeparator(nextText?.textContent ?? '');
                 const separator = separatorKind === 'missing'
                     ? document.createTextNode('\u00A0')
