@@ -4911,6 +4911,90 @@ try {
         console.log(`MentionJS ${BROWSER} ${BUNDLE} late native custom row dimensions: ${lateRowChecks} cases passed`);
     }
 
+    // Chromium can shrink and pan the actual visual viewport without
+    // changing innerWidth/innerHeight or dispatching a window resize.
+    if (BROWSER==='chrome') {
+        const cdp=(cmd,params)=>request(base+'/goog/cdp/execute','POST',{cmd,params});
+        let visualViewportChecks=0;
+        try {
+            await cdp('Emulation.setDeviceMetricsOverride',{width:390,height:800,deviceScaleFactor:1,mobile:false});
+            for(const editor of ['textarea','editor']){
+                for(const scenario of ['live-zoom','offset-open','live-pan']){
+                    await request(base+'/url','POST',{url:fixtureUrl});
+                    await cdp('Emulation.setPageScaleFactor',{pageScaleFactor:1});
+                    await execute(`
+                        const [editor,scenario]=arguments,host=document.getElementById(editor);
+                        document.getElementById(editor==='textarea'?'editor':'textarea').style.display='none';
+                        document.body.style.cssText='margin:0;min-height:800px';
+                        const left=scenario==='offset-open'?260:scenario==='live-pan'?100:15,top=scenario==='offset-open'?680:345;
+                        host.style.cssText='position:absolute;display:block;box-sizing:border-box;font:18px/22px monospace;white-space:pre-wrap;padding:4px;border:1px solid;top:'+top+'px;left:'+left+'px;height:40px;width:'+(scenario==='live-zoom'?160:100)+'px';
+                        if(scenario==='live-pan'){
+                            const marker=document.createElement('span');marker.id='pan-marker';
+                            marker.style.cssText='position:absolute;left:245px;top:510px;width:1px;height:1px;';document.body.append(marker);
+                        }
+                        host.focus();
+                        const s=window.__visualViewport={host,calls:[],selected:[],events:[]};
+                        visualViewport.addEventListener('resize',()=>s.events.push('visual.resize'));
+                        visualViewport.addEventListener('scroll',()=>s.events.push('visual.scroll'));
+                        window.addEventListener('resize',()=>s.events.push('window.resize'));
+                        s.instance=new MentionJS(host,{debounceDelay:0,
+                            searchFunction:async query=>{s.calls.push(query);return Array.from({length:5},(_,i)=>({id:'carl-'+i,name:'Carl '+i}))},
+                            onMentionSelect:data=>s.selected.push(data),
+                        });
+                    `,[editor,scenario]);
+                    const read=()=>execute(`
+                        const s=window.__visualViewport,host=s.host.getBoundingClientRect(),list=document.querySelector('.mention-dropdown.active'),rect=list?.getBoundingClientRect(),v=visualViewport;
+                        return {layout:[innerWidth,innerHeight],visual:{left:v.offsetLeft,top:v.offsetTop,right:v.offsetLeft+v.width,bottom:v.offsetTop+v.height,width:v.width,height:v.height,scale:v.scale},
+                            host:{left:host.left,top:host.top,right:host.right,bottom:host.bottom},
+                            rect:rect&&{left:rect.left,top:rect.top,right:rect.right,bottom:rect.bottom,width:rect.width,height:rect.height},
+                            opacity:list&&getComputedStyle(list).opacity,scrollHeight:list?.scrollHeight,clientHeight:list?.clientHeight,
+                            calls:s.calls,selected:s.selected,events:s.events,active:s.host.getAttribute('aria-activedescendant'),focused:document.activeElement===s.host};
+                    `);
+                    const fitted=r=>r.rect&&r.rect.left>=r.visual.left+9&&r.rect.right<=r.visual.right-9&&
+                        r.rect.top>=r.visual.top+9&&r.rect.bottom<=r.visual.bottom-9;
+                    await waitFor(read,r=>r.layout[0]===390&&r.layout[1]===800&&r.visual.scale===1,'Layout viewport override unavailable');
+                    if(scenario!=='live-zoom'){
+                        await cdp('Emulation.setPageScaleFactor',{pageScaleFactor:2});
+                        await waitFor(read,r=>r.visual.scale===2&&r.visual.width<r.layout[0]&&r.visual.height<r.layout[1],'Real visual viewport did not shrink');
+                        if(scenario==='offset-open'){
+                            await execute('window.__visualViewport.host.scrollIntoView({block:"end",inline:"end"})');
+                            await waitFor(read,r=>r.visual.left>0&&r.visual.top>0,'Visual viewport did not pan to editor');
+                        }
+                    }
+                    await sendKeys('@Ca');
+                    const initial=await waitFor(read,r=>r.opacity==='1'&&r.calls.includes('Ca')&&fitted(r),'Initial popup not in visible viewport');
+                    let current=initial;
+                    if(scenario==='live-zoom'){
+                        await execute('window.__visualViewport.events.length=0');
+                        await cdp('Emulation.setPageScaleFactor',{pageScaleFactor:2});
+                        current=await waitFor(read,r=>r.visual.scale===2&&fitted(r),'Live zoom left the popup outside visual viewport');
+                        assert(current.events.includes('visual.resize')&&!current.events.includes('window.resize'),'Visual zoom was not independent of layout viewport');
+                    } else if(scenario==='live-pan'){
+                        await execute('window.__visualViewport.events.length=0;document.getElementById("pan-marker").scrollIntoView({block:"end",inline:"end"})');
+                        current=await waitFor(read,r=>r.visual.left>0&&r.visual.top>0&&fitted(r),'Live visual pan left popup outside viewport');
+                        assert(current.events.includes('visual.scroll'),'Visual pan did not deliver the native viewport event');
+                    }
+                    assert(current.visual.width===195&&current.visual.height===400&&current.layout[0]===390&&current.layout[1]===800&&
+                        current.active===initial.active&&isDeepStrictEqual(current.calls,initial.calls)&&current.focused&&
+                        current.scrollHeight>current.clientHeight,
+                        'Visual viewport resize restarted query or lost capped scrolling: '+JSON.stringify(current));
+                    await cdp('Emulation.setPageScaleFactor',{pageScaleFactor:1});
+                    const restored=await waitFor(read,r=>r.visual.scale===1&&fitted(r)&&r.rect.width>=219,'Restoring scale left stale visual width');
+                    assert(restored.active===initial.active&&isDeepStrictEqual(restored.calls,initial.calls),'Scale restoration changed selection/query');
+                    await sendKeys('\uE007');
+                    await waitFor(read,r=>r.selected.length===1,'Zoomed popup lost its selection');
+                    assert((await read()).selected[0].id==='carl-0','Zoomed popup committed wrong suggestion');
+                    await execute('window.__visualViewport.instance.destroy()');
+                    visualViewportChecks++;
+                }
+            }
+        } finally {
+            await cdp('Emulation.setPageScaleFactor',{pageScaleFactor:1});
+            await cdp('Emulation.clearDeviceMetricsOverride',{});
+        }
+        console.log(`MentionJS ${BROWSER} ${BUNDLE} actual visual viewport resize and pan: ${visualViewportChecks} cases passed`);
+    }
+
     await execute('window.__browserSmokePassed = true; return true;');
     console.log(`MentionJS ${BROWSER} ${BUNDLE} smoke tests passed`);
 } catch (error) {

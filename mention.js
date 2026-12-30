@@ -488,10 +488,20 @@
             if (coordinateSpace === undefined) coordinateSpace = readScaledRootCoordinateSpace();
 
             const margin = 10;
-            const vw = window.innerWidth;
-            const vh = window.innerHeight;
-            const below = Math.max(0, vh - margin - cursorY);
-            const above = Math.max(0, cursorY - lineHeight - margin);
+            // Rects and caret positions are in layout-viewport coordinates,
+            // even when zoom or an on-screen keyboard reduces the visible area.
+            const visual = window.visualViewport;
+            const hasVisualBounds = visual &&
+                [visual.width, visual.height, visual.offsetLeft, visual.offsetTop].every(Number.isFinite) &&
+                visual.width > 0 && visual.height > 0;
+            const vw = hasVisualBounds ? visual.width : window.innerWidth;
+            const vh = hasVisualBounds ? visual.height : window.innerHeight;
+            const viewportLeft = hasVisualBounds ? visual.offsetLeft : 0;
+            const viewportTop = hasVisualBounds ? visual.offsetTop : 0;
+            const viewportRight = viewportLeft + vw;
+            const viewportBottom = viewportTop + vh;
+            const below = Math.max(0, viewportBottom - margin - cursorY);
+            const above = Math.max(0, cursorY - lineHeight - viewportTop - margin);
 
             // The body-attached absolute dropdown normally uses the initial
             // containing block. A positioned body (or document root) instead
@@ -530,7 +540,7 @@
 
             element.style.top = top + 'px';
             element.style.left = left + 'px';
-            if (coordinateSpace) {
+            if (coordinateSpace || vw !== window.innerWidth) {
                 element.style.setProperty('--mention-dropdown-available-width', Math.max(0, vw - margin * 2) / scaleX + 'px');
             } else {
                 element.style.removeProperty('--mention-dropdown-available-width');
@@ -542,11 +552,11 @@
             if (layout !== this._layout) return;
 
             let horizontalOffset = 0;
-            if (rect.right > vw - margin) {
-                horizontalOffset -= rect.right - (vw - margin);
+            if (rect.right > viewportRight - margin) {
+                horizontalOffset -= rect.right - (viewportRight - margin);
             }
-            if (rect.left + horizontalOffset < margin) {
-                horizontalOffset += margin - (rect.left + horizontalOffset);
+            if (rect.left + horizontalOffset < viewportLeft + margin) {
+                horizontalOffset += viewportLeft + margin - (rect.left + horizontalOffset);
             }
 
             const placeAbove = rect.height > below && above > below;
@@ -1593,14 +1603,40 @@
         }
 
         _bindScrollResize() {
-            this._h.reposition = () => this._repositionDropdown();
-            document.addEventListener('scroll', this._h.reposition, { passive: true, capture: true });
-            window.addEventListener('resize', this._h.reposition, { passive: true });
+            const dropdown = this._ui.el;
+            const reposition = () => {
+                if (this._h.reposition === reposition && this._ui.el === dropdown && !this._destroyed) {
+                    this._repositionDropdown();
+                }
+            };
+            this._h.reposition = reposition;
+            document.addEventListener('scroll', reposition, { passive: true, capture: true });
+            window.addEventListener('resize', reposition, { passive: true });
+
+            // A visual viewport may resize or pan independently of the layout
+            // viewport. Keep its exact owner and coalesce through the same RAF.
+            const viewport = window.visualViewport;
+            if (typeof viewport?.addEventListener === 'function' && typeof viewport.removeEventListener === 'function') {
+                this._h.visualViewport = viewport;
+                try {
+                    viewport.addEventListener('resize', reposition, { passive: true });
+                    if (this._h.reposition === reposition) {
+                        viewport.addEventListener('scroll', reposition, { passive: true });
+                    }
+                } catch (error) {
+                    if (this._h.reposition === reposition) this._h.visualViewport = null;
+                    this._removeViewportListeners(viewport, reposition);
+                    warnSafely('MentionJS: visual viewport observation failed', error);
+                }
+                if (this._h.reposition !== reposition) {
+                    this._removeViewportListeners(viewport, reposition);
+                    return;
+                }
+            }
 
             // The editor can wrap its trigger, and custom results can change
             // their dimensions after rendering (for example after image load).
             // Both belong to the current dropdown's positioning lifetime.
-            const dropdown = this._ui.el;
             if (!dropdown || typeof window.ResizeObserver !== 'function') return;
             const binding = { observer: null, targets: new Set() };
             this._h.editorResize = binding;
@@ -1668,17 +1704,27 @@
             catch (error) { warnSafely('MentionJS: editor resize cleanup failed', error); }
         }
 
+        _removeViewportListeners(viewport, reposition) {
+            for (const type of ['resize', 'scroll']) {
+                try { viewport?.removeEventListener(type, reposition); }
+                catch { /* The layout-viewport listeners remain the fallback. */ }
+            }
+        }
+
         _unbindScrollResize() {
             const binding = this._h.editorResize;
             this._h.editorResize = null;
             const reposition = this._h.reposition;
             this._h.reposition = null;
+            const viewport = this._h.visualViewport;
+            this._h.visualViewport = null;
             try {
                 if (reposition) {
                     document.removeEventListener('scroll', reposition, true);
                     window.removeEventListener('resize', reposition);
                 }
             } finally {
+                this._removeViewportListeners(viewport, reposition);
                 this._disconnectEditorResize(binding);
             }
         }

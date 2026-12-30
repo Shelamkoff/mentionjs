@@ -1765,3 +1765,122 @@ it('observes natural row sizes through loading and pagination, releasing retired
         expect(observers[0].targets.size).toBe(0);
     } finally { instance?.destroy();instance=null;vi.unstubAllGlobals();vi.restoreAllMocks(); }
 });
+
+it.each(['textarea','contenteditable'])('keeps %s popup in the visible viewport through resize and pan, with owned listeners', async mode => {
+    const viewport = new EventTarget();
+    Object.assign(viewport,{width:390,height:800,offsetLeft:0,offsetTop:0});
+    const add=vi.spyOn(viewport,'addEventListener'),remove=vi.spyOn(viewport,'removeEventListener');
+    vi.stubGlobal('visualViewport',viewport);
+    vi.stubGlobal('innerWidth',390);
+    vi.stubGlobal('innerHeight',800);
+    const host=makeHost(mode),searchFunction=vi.fn(async()=>[{id:'alice',name:'Alice'}]);
+    const nextFrame=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    try {
+        instance=new MentionJS(host,{debounceDelay:0,searchFunction});
+        typeTrigger(host);
+        await vi.waitFor(()=>expect(document.querySelector('.mention-dropdown.active')).not.toBeNull());
+        const list=document.querySelector('.mention-dropdown.active');
+        const anchor=mode==='textarea'?host:host.querySelector('span.mention.active');
+        let left=20,top=350;
+        vi.spyOn(anchor,'getBoundingClientRect').mockImplementation(()=>({
+            left,top,right:left+35,bottom:top+22,width:35,height:22,
+        }));
+        vi.spyOn(list,'getBoundingClientRect').mockImplementation(()=>{
+            const x=parseFloat(list.style.left)||0,y=parseFloat(list.style.top)||0;
+            const width=Math.min(220,parseFloat(list.style.getPropertyValue('--mention-dropdown-available-width'))||370);
+            const height=Math.min(200,parseFloat(list.style.getPropertyValue('--mention-dropdown-available-height'))||240);
+            return {left:x,top:y,right:x+width,bottom:y+height,width,height};
+        });
+        window.dispatchEvent(new Event('resize'));
+        await vi.waitFor(()=>expect(parseFloat(list.style.top)).toBeGreaterThan(300));
+        const active=host.getAttribute('aria-activedescendant');
+        Object.assign(viewport,{width:195,height:400});
+        viewport.dispatchEvent(new Event('resize'));
+        await vi.waitFor(()=>{
+            const rect=list.getBoundingClientRect();
+            expect(rect.right).toBeLessThanOrEqual(185);
+            expect(rect.bottom).toBeLessThanOrEqual(top+5);
+            expect(rect.top).toBeGreaterThanOrEqual(10);
+        });
+        expect(list.style.getPropertyValue('--mention-dropdown-available-width')).toBe('175px');
+        Object.assign(viewport,{offsetLeft:171,offsetTop:326});
+        left=260;top=680;
+        viewport.dispatchEvent(new Event('scroll'));
+        await vi.waitFor(()=>{
+            const rect=list.getBoundingClientRect();
+            expect(rect.left).toBeGreaterThanOrEqual(181);
+            expect(rect.right).toBeLessThanOrEqual(356);
+            expect(rect.top).toBeGreaterThanOrEqual(336);
+            expect(rect.bottom).toBeLessThanOrEqual(top+5);
+        });
+        Object.assign(viewport,{width:390,height:800,offsetLeft:0,offsetTop:0});
+        left=20;top=350;
+        viewport.dispatchEvent(new Event('resize'));
+        await vi.waitFor(()=>{
+            expect(list.style.getPropertyValue('--mention-dropdown-available-width')).toBe('');
+            expect(parseFloat(list.style.top)).toBeGreaterThan(300);
+        });
+        expect(host.getAttribute('aria-activedescendant')).toBe(active);
+        expect(searchFunction).toHaveBeenCalledTimes(1);
+        expect(add.mock.calls.map(([type])=>type)).toEqual(['resize','scroll']);
+        const stale=add.mock.calls[0][1];
+        host.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+        expect(remove.mock.calls.map(([type,handler])=>[type,handler])).toEqual([['resize',stale],['scroll',stale]]);
+        instance.clear();host.focus();typeTrigger(host);
+        await vi.waitFor(()=>expect(document.querySelector('.mention-dropdown.active')).not.toBeNull());
+        const second=document.querySelector('.mention-dropdown.active'),secondTop=second.style.top;
+        stale();
+        await nextFrame();
+        expect(second.style.top).toBe(secondTop);
+        instance.destroy();instance=null;
+        expect(remove.mock.calls.map(([type])=>type)).toEqual(['resize','scroll','resize','scroll']);
+    } finally { instance?.destroy();instance=null;vi.unstubAllGlobals();vi.restoreAllMocks(); }
+});
+
+it('retains the layout viewport fallback after a partial visual viewport registration failure', async () => {
+    const listeners=new Map(),warn=vi.spyOn(console,'warn').mockImplementation(()=>{});
+    const viewport={
+        width:390,height:600,offsetLeft:0,offsetTop:0,
+        addEventListener(type,handler) {
+            if(type==='scroll')throw Error('visual scroll unavailable');
+            listeners.set(type,handler);
+        },
+        removeEventListener(type,handler) {
+            if(listeners.get(type)===handler)listeners.delete(type);
+        },
+    };
+    vi.stubGlobal('visualViewport',viewport);
+    try {
+        const host=makeHost('textarea');
+        instance=new MentionJS(host,{debounceDelay:0,searchFunction:async()=>[{id:'alice',name:'Alice'}]});
+        typeTrigger(host);
+        await vi.waitFor(()=>expect(document.querySelector('.mention-dropdown.active')).not.toBeNull());
+        expect(listeners.size).toBe(0);
+        expect(warn).toHaveBeenCalledTimes(1);
+        host.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+        expect(instance.getMentions()).toHaveLength(1);
+    } finally { instance?.destroy();instance=null;vi.unstubAllGlobals();vi.restoreAllMocks(); }
+});
+
+it('removes a visual viewport listener registered after reentrant destruction', async () => {
+    const listeners=new Map();
+    const viewport={
+        width:390,height:600,offsetLeft:0,offsetTop:0,
+        addEventListener(type,handler) {
+            instance.destroy();
+            listeners.set(type,handler);
+        },
+        removeEventListener(type,handler) {
+            if(listeners.get(type)===handler)listeners.delete(type);
+        },
+    };
+    vi.stubGlobal('visualViewport',viewport);
+    try {
+        const host=makeHost('textarea');
+        instance=new MentionJS(host,{debounceDelay:0,searchFunction:async()=>[{id:'alice',name:'Alice'}]});
+        typeTrigger(host);
+        await vi.waitFor(()=>expect(document.querySelector('.mention-dropdown')).toBeNull());
+        await new Promise(resolve=>setTimeout(resolve,30));
+        expect(listeners.size).toBe(0);
+    } finally { instance?.destroy();instance=null;vi.unstubAllGlobals();vi.restoreAllMocks(); }
+});
