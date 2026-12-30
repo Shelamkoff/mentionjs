@@ -1651,3 +1651,34 @@ it.each(['textarea', 'contenteditable'])('keeps %s custom row content separate f
     host.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     expect(instance.getMentions()[0].name).toBe('Alice');
 });
+
+it.each(['textarea', 'contenteditable'])('selects the owning %s suggestion when custom result content has a local item index', async mode => {
+    const host = makeHost(mode);
+    const renderItem = ({ name }) => {
+        const card = document.createElement('div');
+        const badge = document.createElement('span');
+        badge.className = 'mention-item';
+        badge.dataset.index = '0';
+        badge.textContent = name;
+        card.append(badge);
+        return card;
+    };
+    instance = new MentionJS(host, {
+        debounceDelay: 0,
+        searchFunction: async () => [{ id: 1, name: 'Alice' }, { id: 2, name: 'Bob' }],
+        renderItem,
+    });
+    typeTrigger(host);
+    const second = await vi.waitFor(() => {
+        const option = document.querySelector('.mention-dropdown.active > [role="option"][data-index="1"]');
+        expect(option).not.toBeNull();
+        return option;
+    });
+    const badge = second.firstElementChild;
+    badge.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+    expect(host.getAttribute('aria-activedescendant')).toBe(second.id);
+    expect(second.getAttribute('aria-selected')).toBe('true');
+    expect(badge.hasAttribute('aria-selected')).toBe(false);
+    badge.click();
+    expect(instance.getMentions().map(({ name }) => name)).toEqual(['Bob']);
+});

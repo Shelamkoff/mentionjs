@@ -205,7 +205,7 @@
                 'div',
                 ['mention-dropdown', this._options.dropdownClass].filter(Boolean).join(' ')
             );
-            this._layout = {};
+            this._layout = { rows: [] };
             this._el.dataset.mentionType = type;
             this._el.id = this._id;
             this._el.setAttribute('role', 'listbox');
@@ -218,7 +218,7 @@
             const root = this._el;
             if (!root) return;
             this._discardLayout();
-            const layout = {};
+            const layout = { rows: [] };
             this._layout = layout;
             root.replaceChildren();
             if (layout !== this._layout) return;
@@ -240,6 +240,7 @@
                 if (layout !== this._layout) return;
                 const row = this._buildItem(item, startIndex + i, selectedIndex);
                 if (layout !== this._layout) return;
+                layout.rows[startIndex + i] = row;
                 root.appendChild(row);
             }
         }
@@ -316,19 +317,26 @@
             return this._id + '-option-' + index;
         }
 
+        optionIndexAt(target) {
+            // A custom card owns its descendants, including their classes and indices.
+            let row = target;
+            while (row && row.parentNode !== this._el) row = row.parentNode;
+            const index = row?.dataset?.index;
+            return index !== undefined && this._layout?.rows[index] === row ? Number(index) : -1;
+        }
+
         updateSelection(selectedIndex) {
-            if (!this._el) return;
-            this._el.querySelectorAll('.mention-item[data-index]').forEach((item) => {
-                const isSelected = parseInt(item.dataset.index) === selectedIndex;
-                item.classList.toggle('mention-active', isSelected);
-                item.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+            this._layout?.rows.forEach((row, index) => {
+                if (row.parentNode !== this._el) return;
+                const isSelected = index === selectedIndex;
+                row.classList.toggle('mention-active', isSelected);
+                row.setAttribute('aria-selected', isSelected ? 'true' : 'false');
             });
         }
 
-        scrollToActive() {
-            if (!this._el) return;
-            const active = this._el.querySelector('.mention-active');
-            if (active) active.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        scrollToActive(selectedIndex) {
+            const row = this._layout?.rows[selectedIndex];
+            if (row && row.parentNode === this._el) row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
         }
 
         showLoading() {
@@ -1270,9 +1278,7 @@
 
             this._h.ddClick = (e) => {
                 if (e.defaultPrevented) return;
-                const item = e.target.closest('.mention-item[data-index]');
-                if (!item) return;
-                const data = this._searchSession.items[parseInt(item.dataset.index)];
+                const data = this._searchSession.items[this._ui.optionIndexAt(e.target)];
                 if (data) this._commitMention(data);
             };
             this._h.ddScroll = (e) => {
@@ -1298,11 +1304,8 @@
             };
             this._h.ddMousedown = (e) => e.preventDefault();
             this._h.ddMousemove = (e) => {
-                const item = e.target.closest('.mention-item[data-index]');
-                if (!item) return;
-
-                const index = parseInt(item.dataset.index);
-                if (!Number.isInteger(index) || index === this._selectedIndex) return;
+                const index = this._ui.optionIndexAt(e.target);
+                if (index < 0 || index === this._selectedIndex) return;
 
                 this._selectedIndex = index;
                 this._ui.updateSelection(index);
@@ -2199,7 +2202,7 @@
                     this._selectedIndex = Math.min(this._selectedIndex + 1, max);
                     this._ui.updateSelection(this._selectedIndex);
                     this._syncActiveDescendant();
-                    this._ui.scrollToActive();
+                    this._ui.scrollToActive(this._selectedIndex);
                     this._maybeLoadMore();
                     break;
                 case 'ArrowUp':
@@ -2207,7 +2210,7 @@
                     this._selectedIndex = Math.max(this._selectedIndex - 1, 0);
                     this._ui.updateSelection(this._selectedIndex);
                     this._syncActiveDescendant();
-                    this._ui.scrollToActive();
+                    this._ui.scrollToActive(this._selectedIndex);
                     break;
                 case 'Enter':
                 case 'Tab':
