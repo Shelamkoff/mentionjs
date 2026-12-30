@@ -433,6 +433,86 @@ try {
     }
     console.log('PASS: cached custom rows retain identity and exactly one active selection');
 
+    // A custom result can contain a locally indexed item (e.g. a badge).
+    // Only the result root owns suggestion selection and pointer commits.
+    for (const id of ['textarea', 'editor']) {
+        await execute(`
+            window.__instance.destroy();
+            const host = document.getElementById(arguments[0]);
+            if (host.tagName === 'TEXTAREA') host.value = '';
+            else host.replaceChildren();
+            host.focus();
+            if (host.tagName === 'TEXTAREA') host.setSelectionRange(0, 0);
+            else window.getSelection().collapse(host, 0);
+            window.__optionPointer = { hovered: false, clicked: false, badges: [] };
+            window.__instance = new MentionJS(host, {
+                debounceDelay: 0,
+                searchFunction: async () => [{ id: 1, name: 'Alice' }, { id: 2, name: 'Bob' }],
+                renderItem(data) {
+                    const row = document.createElement('div');
+                    const badge = document.createElement('span');
+                    badge.className = 'mention-item';
+                    badge.dataset.index = '0';
+                    badge.textContent = data.name;
+                    badge.addEventListener('mousemove', event => { if (data.id === 2 && event.isTrusted) window.__optionPointer.hovered = true; });
+                    badge.addEventListener('click', event => { if (data.id === 2 && event.isTrusted) window.__optionPointer.clicked = true; });
+                    window.__optionPointer.badges.push(badge);
+                    row.append(badge);
+                    return row;
+                },
+            });
+        `, [id]);
+        await sendKeys('@');
+        const point = await waitFor(() => execute(`
+            const list = document.querySelector('.mention-dropdown.active');
+            const badge = window.__optionPointer.badges[1];
+            if (!list || !badge || getComputedStyle(list).opacity !== '1') return null;
+            const r = badge.getBoundingClientRect();
+            const point = { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+            return document.elementFromPoint(point.x, point.y) === badge ? point : null;
+        `), Boolean, 'Custom Bob badge did not become a pointer target');
+        await request(base + '/actions', 'POST', { actions: [{ type: 'pointer', id: 'mouse',
+            parameters: { pointerType: 'mouse' }, actions: [
+                { type: 'pointerMove', origin: 'viewport', duration: 100, ...point },
+            ] }] });
+        const hovered = await execute(`
+            const rows = [...document.querySelectorAll('.mention-dropdown.active > [role=option]')];
+            const host = document.getElementById(arguments[0]);
+            const state = window.__optionPointer;
+            return {
+                trusted: state.hovered,
+                active: rows.filter(row => row.classList.contains('mention-active')).map(row => row.textContent),
+                selected: rows.filter(row => row.getAttribute('aria-selected') === 'true').map(row => row.textContent),
+                descendant: rows[1]?.id === host.getAttribute('aria-activedescendant'),
+                badgesIntact: rows.length === 2 && state.badges.length === 2 && state.badges.every((badge, index) =>
+                    badge.parentElement === rows[index] && badge.dataset.index === '0' &&
+                    badge.className === 'mention-item' && !badge.hasAttribute('aria-selected')),
+            };
+        `, [id]);
+        assert(hovered.trusted && hovered.descendant && hovered.badgesIntact &&
+            hovered.active.join(',') === 'Bob' && hovered.selected.join(',') === 'Bob',
+            'Custom badge hover selected the wrong suggestion: ' + JSON.stringify({ id, hovered }));
+        await request(base + '/actions', 'POST', { actions: [{ type: 'pointer', id: 'mouse',
+            parameters: { pointerType: 'mouse' }, actions: [
+                { type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 },
+            ] }] });
+        const committed = await execute(`
+            const host = document.getElementById(arguments[0]);
+            return {
+                trusted: window.__optionPointer.clicked,
+                text: host.tagName === 'TEXTAREA' ? host.value : host.textContent,
+                mentions: window.__instance.getMentions(),
+                closed: !document.querySelector('.mention-dropdown.active'),
+            };
+        `, [id]);
+        const expected = id === 'textarea' ? { id: 2, name: 'Bob', start: 0, end: 4 } : { id: '2', name: 'Bob' };
+        assert(committed.trusted && committed.closed && committed.text.replace(/\u00A0/g, ' ') === '@Bob ' &&
+            isDeepStrictEqual(committed.mentions, [expected]),
+            'Custom badge click committed the wrong suggestion: ' + JSON.stringify({ id, committed }));
+        await execute('delete window.__optionPointer;');
+    }
+    console.log('PASS: trusted pointer selects the owning custom result (2 cases)');
+
     // A replacement query must reveal its newly selected first option.
     // The browser may also emit a scroll event when a shorter result set
     // clamps the previous scroll offset; only deliberate pagination is valid.
