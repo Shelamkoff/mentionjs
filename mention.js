@@ -1142,6 +1142,11 @@
             return document.activeElement === this._el;
         }
 
+        _isTextareaEditable() {
+            // :disabled also reflects disabled ancestor fieldsets.
+            return !this._el.readOnly && !this._el.matches(':disabled');
+        }
+
         _configureAccessibility() {
             const attributes = [
                 'role',
@@ -1490,6 +1495,10 @@
         }
 
         _onTextareaKeydown(e) {
+            if (!this._isTextareaEditable()) {
+                if (this._ui.el || this._mentionStart !== null) this._closeDropdown();
+                return;
+            }
             // Enter and navigation keys may belong to an active IME conversion.
             if (e.defaultPrevented || e.isComposing || this._isComposing || e.keyCode === 229 || isHostShortcut(e)) return;
             // The textarea caret can move before selectionchange is dispatched.
@@ -2922,6 +2931,7 @@
         }
 
         _findTokenAtCursor(text, position) {
+            if (!this._isTextareaEditable()) return null;
             const before = text.substring(0, position);
             const triggerIdx = before.lastIndexOf(this._opts.trigger);
 
@@ -2995,6 +3005,10 @@
             this._ui.render(items, 0);
             // Custom renderers can synchronously trigger another input.
             if (this._destroyed || this._ui.el !== dropdown || requestId !== this._searchSession.requestId) return;
+            if (this._isTextarea && !this._isTextareaEditable()) {
+                this._closeDropdown();
+                return;
+            }
             // A fresh query selects its first result. Start at the top even
             // when the same scrolling element (or cached rows) was reused.
             dropdown.scrollTop = 0;
@@ -3191,6 +3205,10 @@
         }
 
         async _loadMoreResults() {
+            if (this._isTextarea && !this._isTextareaEditable()) {
+                this._closeDropdown();
+                return;
+            }
             if (!this._searchSession.nextPageUrl) return;
 
             const loadingGeneration = this._searchSession.beginLoadingMore();

@@ -3863,6 +3863,63 @@ try {
     }
     console.log(`MentionJS ${BROWSER} ${BUNDLE} push focus: 8 native cases passed`);
 
+    // A native readonly textarea can retain focus and the old caret.
+    // Neither keyboard nor pointer selection may bypass its editability.
+    for (const action of ['Enter', 'click']) {
+        await execute(`
+            const host = document.createElement('textarea');
+            host.style.cssText = 'position:fixed;top:10px;left:10px;width:300px;min-height:44px;background:white';
+            document.body.append(host);
+            const state = window.__readonlyMention = { host, selected: [] };
+            state.instance = new MentionJS(host, {
+                debounceDelay: 0,
+                searchFunction: async () => [{ id: 8, name: 'Alice' }],
+                onMentionSelect: data => state.selected.push(data),
+            });
+            host.focus();
+        `);
+        try {
+            await sendKeys('@');
+            await waitFor(() => execute('return !!document.querySelector(".mention-dropdown.active [data-index]")'),
+                Boolean, 'Readonly transition fixture did not open a dropdown');
+            const retained = await execute(`
+                const s = window.__readonlyMention; s.host.readOnly = true;
+                return document.activeElement === s.host;
+            `);
+            assert(retained, 'Readonly textarea lost focus before the regression action');
+            if (action === 'Enter') {
+                await sendKeys('\uE007');
+            } else {
+                const point = await execute(`
+                    const { x, y, width, height } = document.querySelector('.mention-dropdown [data-index]').getBoundingClientRect();
+                    return { x: Math.round(x + width / 2), y: Math.round(y + height / 2) };
+                `);
+                await request(base + '/actions', 'POST', { actions: [{ type: 'pointer', id: 'mouse',
+                    parameters: { pointerType: 'mouse' }, actions: [
+                        { type: 'pointerMove', origin: 'viewport', duration: 0, ...point },
+                        { type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 },
+                    ] }] });
+            }
+            const result = await execute(`
+                const s = window.__readonlyMention;
+                return { value: s.host.value, mentions: s.instance.getMentions(), selected: s.selected,
+                    dropdown: !!document.querySelector('.mention-dropdown') };
+            `);
+            assert(isDeepStrictEqual(result, { value: '@', mentions: [], selected: [], dropdown: false }),
+                'Readonly suggestion changed the field: ' + JSON.stringify({ action, result }));
+            await execute('const s = window.__readonlyMention; s.host.readOnly = false; s.host.focus(); s.host.setSelectionRange(1,1);');
+            await sendKeys('A');
+            await waitFor(() => execute('return !!document.querySelector(".mention-dropdown.active [data-index]")'),
+                Boolean, 'Writable textarea did not recover autocomplete');
+            await sendKeys('\uE007');
+            assert(await execute('return window.__readonlyMention.host.value') === '@Alice ',
+                'Writable textarea did not recover selection');
+        } finally {
+            await execute('const s = window.__readonlyMention; s.instance.destroy(); s.host.remove(); delete window.__readonlyMention;');
+        }
+    }
+    console.log(`MentionJS ${BROWSER} ${BUNDLE} textarea editability: 2 native cases passed`);
+
     await execute('window.__browserSmokePassed = true; return true;');
     console.log(`MentionJS ${BROWSER} ${BUNDLE} smoke tests passed`);
 } catch (error) {

@@ -5947,3 +5947,111 @@ describe('MentionJS pending contenteditable Enter', () => {
         } finally { mention.destroy(); }
     });
 });
+
+describe('MentionJS textarea native editability', () => {
+    it.each(['readonly', 'disabled', 'fieldset'].flatMap(state =>
+        ['Enter', 'click'].map(action => ({ state, action }))))(
+        'leaves a $state textarea unchanged when a previously visible suggestion receives $action',
+        async ({ state, action }) => {
+            const fieldset = document.createElement('fieldset');
+            const textarea = document.createElement('textarea');
+            fieldset.append(textarea);
+            document.body.append(fieldset);
+            const onMentionSelect = vi.fn();
+            const mention = new MentionJS(textarea, {
+                searchFunction: async () => [{ id: 1, name: 'Alice' }],
+                onMentionSelect,
+            });
+            try {
+                textarea.focus();
+                textarea.value = '@';
+                textarea.setSelectionRange(1, 1);
+                input(textarea);
+                await vi.waitFor(() => expect(document.querySelector('[role="option"]')).not.toBeNull());
+                if (state === 'readonly') textarea.readOnly = true;
+                else if (state === 'disabled') textarea.disabled = true;
+                else fieldset.disabled = true;
+
+                if (action === 'click') document.querySelector('[role="option"]').click();
+                else {
+                    const key = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+                    textarea.dispatchEvent(key);
+                    expect(key.defaultPrevented).toBe(false);
+                }
+                expect(textarea.value).toBe('@');
+                expect(mention.getMentions()).toEqual([]);
+                expect(onMentionSelect).not.toHaveBeenCalled();
+                expect(document.querySelector('.mention-dropdown')).toBeNull();
+
+                // The explicit application API remains a programmatic edit.
+                mention.push({ id: 2, name: 'Bob' });
+                expect(mention.getMentions()).toEqual([{ id: 2, name: 'Bob', start: 1, end: 5 }]);
+            } finally { mention.destroy(); }
+        }
+    );
+
+    it('does not paginate existing suggestions after the textarea becomes readonly', async () => {
+        const textarea = document.createElement('textarea');
+        document.body.append(textarea);
+        const searchFunction = vi.fn().mockResolvedValue({
+            items: [{ id: 1, name: 'Alice' }], nextPageUrl: 'next',
+        });
+        const mention = new MentionJS(textarea, { searchFunction });
+        try {
+            textarea.focus();
+            textarea.value = '@';
+            textarea.setSelectionRange(1, 1);
+            input(textarea);
+            await vi.waitFor(() => expect(document.querySelector('.mention-dropdown.active')).not.toBeNull());
+            const dropdown = document.querySelector('.mention-dropdown');
+            Object.defineProperties(dropdown, {
+                clientHeight: { value: 40 }, scrollHeight: { value: 40 },
+            });
+            textarea.readOnly = true;
+            dropdown.dispatchEvent(new WheelEvent('wheel', { deltaY: 10, bubbles: true }));
+            expect(searchFunction).toHaveBeenCalledTimes(1);
+            expect(document.querySelector('.mention-dropdown')).toBeNull();
+        } finally { mention.destroy(); }
+    });
+
+    it('does not reveal suggestions when a custom renderer makes the textarea readonly', async () => {
+        const textarea = document.createElement('textarea');
+        document.body.append(textarea);
+        const renderItem = vi.fn(() => {
+            textarea.readOnly = true;
+            return document.createElement('div');
+        });
+        const mention = new MentionJS(textarea, {
+            searchFunction: async () => [{ id: 1, name: 'Alice' }], renderItem,
+        });
+        try {
+            textarea.focus();
+            textarea.value = '@';
+            textarea.setSelectionRange(1, 1);
+            input(textarea);
+            await vi.waitFor(() => expect(renderItem).toHaveBeenCalledTimes(1));
+            expect(document.querySelector('.mention-dropdown')).toBeNull();
+        } finally { mention.destroy(); }
+    });
+
+    it('does not open pending or new suggestions once a textarea becomes readonly', async () => {
+        const textarea = document.createElement('textarea');
+        document.body.append(textarea);
+        let resolve;
+        const searchFunction = vi.fn(() => new Promise(complete => { resolve = complete; }));
+        const mention = new MentionJS(textarea, { searchFunction });
+        try {
+            textarea.focus();
+            textarea.value = '@';
+            textarea.setSelectionRange(1, 1);
+            input(textarea);
+            expect(searchFunction).toHaveBeenCalledTimes(1);
+            textarea.readOnly = true;
+            resolve([{ id: 1, name: 'Alice' }]);
+            await new Promise(complete => setTimeout(complete, 0));
+            expect(document.querySelector('.mention-dropdown')).toBeNull();
+            input(textarea);
+            expect(searchFunction).toHaveBeenCalledTimes(1);
+        } finally { mention.destroy(); }
+    });
+});
