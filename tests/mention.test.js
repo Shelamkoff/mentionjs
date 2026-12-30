@@ -1846,6 +1846,53 @@ describe('MentionJS composition, paste, and textarea selections', () => {
         mention.destroy();
     });
 
+    it.each(['start', 'end'].flatMap(boundary => ['host', 'span'].map(target => ({ boundary, target }))))(
+        'allows native paste targeted at $target at the collapsed $boundary boundary without editing a saved mention', ({ boundary, target }) => {
+        const editor = document.createElement('div');
+        editor.setAttribute('contenteditable', 'true');
+        document.body.appendChild(editor);
+        const mention = new MentionJS(editor);
+        try {
+            mention.push({ id: 'preserved', name: 'Bob' });
+            editor.focus();
+            const span = editor.querySelector('span.mention');
+            setCaret(span.firstChild, boundary === 'start' ? 0 : span.textContent.length);
+            expect(beforeInput(target === 'host' ? editor : span, 'insertFromPaste').defaultPrevented).toBe(false);
+            // Apply this browser-managed paste to the live range, retaining the
+            // incoming formatting rather than synthesizing an insertion event.
+            const selection = window.getSelection(), range = selection.getRangeAt(0);
+            const pasted = document.createElement('b'); pasted.textContent = 'X';
+            range.insertNode(pasted);
+            range.setStartAfter(pasted); range.collapse(true);
+            selection.removeAllRanges(); selection.addRange(range);
+            editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste' }));
+            expect(editor.querySelector('span.mention')).toBe(span);
+            expect(span.textContent).toBe('@Bob');
+            expect(editor.textContent).toBe(boundary === 'start' ? 'X@Bob\u00a0' : '@BobX\u00a0');
+            expect(mention.getMentions()).toEqual([{ id: 'preserved', name: 'Bob' }]);
+            expect(editor.querySelector('b')).toBe(pasted);
+        } finally { mention.destroy(); }
+    });
+
+    it('restores a saved mention without changing its text or ID when a later listener cancels adjacent paste', async () => {
+        const editor = document.createElement('div');
+        editor.setAttribute('contenteditable', 'true');
+        document.body.appendChild(editor);
+        const mention = new MentionJS(editor);
+        try {
+            mention.push({ id: 'preserved', name: 'Bob' });
+            editor.focus();
+            const span = editor.querySelector('span.mention');
+            const original = editor.innerHTML;
+            setCaret(span.firstChild, 0);
+            editor.addEventListener('beforeinput', event => event.preventDefault());
+            expect(beforeInput(span, 'insertFromPaste').defaultPrevented).toBe(true);
+            await new Promise(resolve => setTimeout(resolve, 0));
+            expect(editor.innerHTML).toBe(original);
+            expect(mention.getMentions()).toEqual([{ id: 'preserved', name: 'Bob' }]);
+        } finally { mention.destroy(); }
+    });
+
     it('does not swallow a browser-managed paste at the start of a mention', () => {
         const editor = document.createElement('div');
         editor.setAttribute('contenteditable', 'true');

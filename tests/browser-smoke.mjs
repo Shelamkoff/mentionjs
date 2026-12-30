@@ -4352,6 +4352,92 @@ try {
     }
     console.log(`MentionJS ${BROWSER} ${BUNDLE} rich editability: ${richEditabilityChecks} native cases passed`);
 
+    // Actual keyboard clipboard operations on synthetic local fixture text.
+    // Chromium can target an inline descendant for native beforeinput even
+    // when the collapsed Range sits outside a committed span. Keep native
+    // formatting, cancellation and Undo/Redo, never absorb the pasted text.
+    // This trusted clipboard transport is locally qualified on Chrome only.
+    if (BROWSER === 'chrome') {
+        let adjacentPasteChecks = 0;
+        for (const boundary of ['outside-before','inside-start','after-before-space','inside-end','between-two','wrapped-before','wrapped-after'])
+        for (const format of ['plain','rich'])
+        for (const cancel of [false,true]) {
+            await request(base + '/url', 'POST', {url:fixtureUrl});
+            const initial = await execute(`
+                const [boundary,format,cancel] = arguments;
+                const host = document.getElementById('editor');
+                host.style.cssText = 'width:500px;min-height:60px;font-size:16px';
+                const state = window.__adjacentPaste = {host,events:[]};
+                state.instance = new MentionJS(host,{debounceDelay:0,searchFunction:async()=>[]});
+                host.focus(); state.instance.push({id:'b',name:'Bob'});
+                const span = state.span = host.querySelector('span.mention');
+                if (boundary === 'between-two') {
+                    const second = document.createElement('span'); second.className = 'mention';
+                    second.dataset.mentionId = 'a'; second.dataset.mentionName = 'Alice'; second.textContent = '@Alice';
+                    span.after(second);
+                } else if (boundary.startsWith('wrapped')) {
+                    const wrapper = document.createElement('em'); span.before(wrapper); wrapper.append(span);
+                }
+                const original = {text:host.textContent,html:host.innerHTML,mentions:state.instance.getMentions()};
+                for (const name of ['paste','beforeinput','input']) host.addEventListener(name,event=>{
+                    state.events.push([name,event.inputType || null,event.isTrusted]);
+                    if (cancel && name === 'beforeinput' && event.inputType === 'insertFromPaste') event.preventDefault();
+                },{capture:true});
+                const donor = document.createElement(format === 'plain' ? 'textarea' : 'div');
+                document.body.append(donor);
+                if (format === 'plain') {donor.value = 'X'; donor.focus(); donor.select();}
+                else {donor.contentEditable = 'true'; donor.innerHTML = '<b>X</b>'; donor.focus(); window.getSelection().selectAllChildren(donor);}
+                return original;
+            `,[boundary,format,cancel]);
+            await sendKeys('\uE009c\uE000');
+            await execute(`
+                const {host,span} = window.__adjacentPaste;
+                host.focus(); const range = document.createRange(), selection = window.getSelection();
+                switch (arguments[0]) {
+                    case 'outside-before': range.setStartBefore(span); break;
+                    case 'inside-start': range.setStart(span.firstChild,0); break;
+                    case 'inside-end': range.setStart(span.firstChild,span.textContent.length); break;
+                    case 'wrapped-before': range.setStartBefore(span.parentNode); break;
+                    case 'wrapped-after': range.setStartAfter(span.parentNode); break;
+                    default: range.setStartAfter(span);
+                }
+                range.collapse(true); selection.removeAllRanges(); selection.addRange(range);
+            `,[boundary]);
+            await sendKeys('\uE009v\uE000');
+            const snapshot = () => execute(`
+                const {host,span,instance,events} = window.__adjacentPaste;
+                return {text:host.textContent,html:host.innerHTML,mentions:instance.getMentions(),events,
+                    same:host.querySelector('span.mention') === span,
+                    locked:host.querySelectorAll('span.mention[contenteditable="FALSE"]').length,
+                    formatted:!!host.querySelector('b')};
+            `);
+            const actual = await waitFor(snapshot, value=>value.events.some(e=>e[0] === 'beforeinput') && value.locked===0,
+                'Native clipboard paste did not settle');
+            const expected = cancel ? initial.text : ['outside-before','inside-start','wrapped-before'].includes(boundary)
+                ? 'X'+initial.text : initial.text.slice(0,4)+'X'+initial.text.slice(4);
+            const expectedEvents = [['paste',null,true],['beforeinput','insertFromPaste',true]];
+            if (!cancel) expectedEvents.push(['input','insertFromPaste',true]);
+            assert(actual.same && actual.text === expected && isDeepStrictEqual(actual.mentions,initial.mentions) &&
+                isDeepStrictEqual(actual.events,expectedEvents) &&
+                (cancel ? actual.html === initial.html : format === 'plain' || actual.formatted),
+                'Native adjacent paste changed an untouched mention, formatting or cancellation: ' + JSON.stringify({boundary,format,cancel,initial,actual}));
+            if (!cancel) {
+                await sendKeys('\uE009z\uE000');
+                const undone = await snapshot();
+                await sendKeys('\uE009\uE008z\uE000');
+                const redone = await snapshot();
+                assert(undone.text === initial.text && undone.locked === 0 && undone.same &&
+                    redone.text === expected && redone.locked === 0 && redone.same &&
+                    isDeepStrictEqual(undone.mentions,initial.mentions) && isDeepStrictEqual(redone.mentions,initial.mentions) &&
+                    (format === 'plain' || redone.formatted),
+                    'Native adjacent paste Undo/Redo changed committed mention identity: ' + JSON.stringify({boundary,format,undone,redone}));
+            }
+            await execute('window.__adjacentPaste.instance.destroy()');
+            adjacentPasteChecks++;
+        }
+        console.log(`MentionJS ${BROWSER} ${BUNDLE} adjacent native paste: ${adjacentPasteChecks} cases passed`);
+    }
+
     await execute('window.__browserSmokePassed = true; return true;');
     console.log(`MentionJS ${BROWSER} ${BUNDLE} smoke tests passed`);
 } catch (error) {

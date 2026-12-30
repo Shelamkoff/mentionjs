@@ -1307,7 +1307,13 @@
                 this._el.addEventListener('input', this._h.input);
                 this._el.addEventListener('keydown', this._h.keydown);
             } else {
-                this._h.beforeinput = onHost((e) => this._onBeforeInput(e));
+                this._h.beforeinput = (event) => {
+                    // Native paste may target an inline descendant instead
+                    // of the editing host itself. Never handle an independent
+                    // contenteditable island behind a non-editable boundary.
+                    if (event.target === this._el || (event.inputType === 'insertFromPaste' &&
+                        this._ownsEditingNode(event.target))) this._onBeforeInput(event);
+                };
                 this._h.input = onHost((event) => this._onContentEditableInput(event));
                 this._h.keydown = onHost((e) => this._onContentEditableKeydown(e));
                 this._h.compositionstart = onHost(() => {
@@ -1621,7 +1627,7 @@
             if (!sel?.isCollapsed) return;
             if (!span) {
                 const adjacent = this._adjacentPunctuationMention(sel);
-                if (adjacent) this._lockNativePunctuationBoundary(adjacent);
+                if (adjacent) this._lockNativeMentionBoundary(adjacent);
                 return;
             }
 
@@ -1666,6 +1672,7 @@
             }
             const span = this._getMentionSpan(sel);
 
+            if (this._prepareNativePasteBoundary(e, sel, span)) return;
             if (span) {
                 if (this._prepareNativeTextBeforeMention(e, sel, span)) return;
                 if (this._insertLineBreakBeforeCommittedMention(e, sel, span)) return;
@@ -1740,6 +1747,66 @@
             return true;
         }
 
+        _prepareNativePasteBoundary(e, sel, span) {
+            if (e.inputType !== 'insertFromPaste' || !sel.isCollapsed) return false;
+            const committed = node => this._isMentionSpan(node) &&
+                node.hasAttribute('data-mention-id') && node.hasAttribute('data-mention-name') &&
+                node.textContent === this._opts.trigger + node.dataset.mentionName &&
+                explicitEditableState(node) !== false && this._ownsEditingNode(node);
+            const range = sel.getRangeAt(0).cloneRange();
+            if (span) {
+                if (!committed(span)) return false;
+                const offset = this._textOffsetInMention(span, sel);
+                if (offset === 0) range.setStartBefore(span);
+                else if (offset === span.textContent.length) range.setStartAfter(span);
+                else return false;
+                range.collapse(true);
+            }
+
+            const container = range.startContainer;
+            const offset = range.startOffset;
+            const adjacent = fromEnd => {
+                let branch;
+                if (container.nodeType === Node.TEXT_NODE) {
+                    if (offset !== (fromEnd ? 0 : container.length)) return null;
+                    branch = fromEnd ? container.previousSibling : container.nextSibling;
+                } else if (container.nodeType === Node.ELEMENT_NODE) {
+                    branch = container.childNodes[offset + (fromEnd ? -1 : 0)];
+                }
+                const step = node => fromEnd ? node.previousSibling : node.nextSibling;
+                const find = node => {
+                    for (let sibling = node; sibling; sibling = step(sibling)) {
+                        const edge = this._findEdgeEditableNode(sibling, fromEnd, true);
+                        if (edge) return edge;
+                    }
+                    return null;
+                };
+                const nearby = find(branch);
+                if (nearby) return nearby;
+                // Continue through an otherwise empty inline boundary, never
+                // across a block or independent editing island.
+                for (let current = container; current !== this._el && current.parentNode; current = current.parentNode) {
+                    if (this._isBlockBoundaryElement(current) || explicitEditableState(current) === false) break;
+                    const edge = find(step(current));
+                    if (edge) return edge;
+                }
+                return null;
+            };
+            const targets = [adjacent(true), adjacent(false)].filter(committed);
+            if (!targets.length) return false;
+
+            // Paste can be formatted and should remain a native editing
+            // action. Temporarily exclude just the adjacent committed span(s),
+            // not the host, so the browser cannot absorb pasted content into
+            // an untouched mention. Reapply the outside range after locking
+            // so the browser uses its editable boundary for the native paste.
+            const marker = this._lockNativeMentionBoundary(...targets);
+            sel.removeAllRanges();
+            sel.addRange(range);
+            this._armNativeBoundaryCleanup(marker);
+            return true;
+        }
+
         _prepareNativeTextBeforeMention(e, sel, insideSpan = null) {
             // Chrome can absorb a native insertion at an inline boundary into
             // the adjacent committed span. A temporary nonempty text node
@@ -1781,7 +1848,7 @@
                 typeof e.data !== 'string' || e.data.length === 0) return false;
             const adjacent = this._adjacentPunctuationMention(sel);
             if (!adjacent) return false;
-            const marker = this._lockNativePunctuationBoundary(adjacent);
+            const marker = this._lockNativeMentionBoundary(adjacent);
             if (this._nativeBoundaryMarker === marker) this._armNativeBoundaryCleanup(marker);
             return true;
         }
@@ -1815,15 +1882,15 @@
             return null;
         }
 
-        _lockNativePunctuationBoundary(span) {
-            // Retire only the preceding token as an editing target during
-            // native insertion/composition. Unlike a text marker before the
-            // caret, this keeps native Undo/Redo offsets intact.
+        _lockNativeMentionBoundary(...spans) {
+            // Retire only the adjacent committed tokens as editing targets.
+            // Unlike a text marker, this keeps native Undo/Redo offsets intact.
             // The HTML keyword is case-insensitive; the distinct spelling
             // lets cleanup preserve ordinary host edits.
-            const marker = { span, originalEditable: span.getAttribute('contenteditable'), timeout: null };
+            const locked = [...new Set(spans)].map(span => ({ span, originalEditable: span.getAttribute('contenteditable') }));
+            const marker = { locked, timeout: null };
             this._nativeBoundaryMarker = marker;
-            span.setAttribute('contenteditable', 'FALSE');
+            for (const { span } of locked) span.setAttribute('contenteditable', 'FALSE');
             return marker;
         }
 
@@ -1852,10 +1919,12 @@
             if (!marker) return;
             this._nativeBoundaryMarker = null;
             clearTimeout(marker.timeout);
-            if ('originalEditable' in marker) {
-                if (marker.span.getAttribute('contenteditable') === 'FALSE') {
-                    if (marker.originalEditable === null) marker.span.removeAttribute('contenteditable');
-                    else marker.span.setAttribute('contenteditable', marker.originalEditable);
+            if (marker.locked) {
+                for (const { span, originalEditable } of marker.locked) {
+                    if (span.getAttribute('contenteditable') === 'FALSE') {
+                        if (originalEditable === null) span.removeAttribute('contenteditable');
+                        else span.setAttribute('contenteditable', originalEditable);
+                    }
                 }
                 return;
             }
