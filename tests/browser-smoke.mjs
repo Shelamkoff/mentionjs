@@ -4146,6 +4146,88 @@ try {
         console.log(`MentionJS ${BROWSER} ${BUNDLE} initial IME trigger: 10 native cases passed`);
     }
 
+    // Root zoom/axis scaling changes the absolute coordinate space of
+    // both the textarea mirror and the body-attached dropdown.
+    const scaledRootCases = [
+        { body: 'position:relative;margin:30px;zoom:.8', width:960,height:720,x:100,y:80 },
+        { body: 'position:relative;margin:30px;zoom:1.25', width:960,height:720,x:100,y:80 },
+        { body: 'margin:30px;transform:scale(.8);transform-origin:top left', width:960,height:720,x:100,y:80 },
+        { body: 'margin:30px;transform:scale(1.25,.8);transform-origin:top left', width:960,height:720,x:100,y:80 },
+        { html: 'zoom:.8',body:'position:relative;margin:30px',width:960,height:720,x:100,y:80 },
+        { html: 'zoom:1.25',body:'position:relative;margin:30px',width:960,height:720,x:100,y:80 },
+        { body: 'position:relative;margin:10px;zoom:1.5',width:280,height:260,x:90,y:130,above:true },
+        { body: 'margin:10px;transform:scale(1.25,1.3);transform-origin:top left',width:280,height:260,x:110,y:150,above:true },
+        { body: 'position:relative;margin:25px;zoom:1.25',width:480,height:360,x:120,y:350,scroll:220,above:true },
+        { body: 'margin:25px;transform:scale(.8,1.2);transform-origin:top left',width:480,height:360,x:120,y:350,scroll:220,above:true },
+        { html:'zoom:.8',body:'position:relative;margin:30px',width:640,height:480,x:100,y:80,host:'transform:scale(.9,1.2);transform-origin:top left' },
+        { body:'margin:30px;transform:scale(1.25,.8);transform-origin:top left',width:640,height:480,x:100,y:80,host:'transform:scale(.9,1.2);transform-origin:top left' },
+    ];
+    let rootGeometryChecks = 0;
+    for (const kind of ['textarea', 'rich']) for (const scenario of scaledRootCases) {
+        const supported = await execute('return CSS.supports("zoom", ".8")');
+        if (!supported && ((scenario.html || '').includes('zoom:') || scenario.body.includes('zoom:'))) continue;
+        const frame = await execute(`
+            const [kind, scenario] = arguments;
+            const frame = document.createElement('iframe');
+            frame.style.cssText = 'display:block;border:0;width:' + scenario.width + 'px;height:' + scenario.height + 'px';
+            const host = kind === 'textarea' ? '<textarea id="host"></textarea>'
+                : '<div id="host" contenteditable="true">prefix </div>';
+            frame.srcdoc = '<!doctype html><html style="' + (scenario.html || '') + '"><head><meta charset="utf-8"><link rel="stylesheet" href="' +
+                document.querySelector('link').href + '"></head><body style="height:1200px;' + scenario.body + '">' +
+                '<style>#host,#reference{position:absolute;box-sizing:border-box;left:' + scenario.x + 'px;top:' + scenario.y +
+                'px;width:200px;height:40px;font:20px/30px monospace;padding:0;border:0;margin:0;resize:none;overflow:hidden;white-space:pre-wrap;' +
+                (scenario.host || '') + '}</style>' + host + '<div id="reference" style="visibility:hidden">prefix @</div>' +
+                '<script src="' + document.querySelector('script[src]').src + '"><\/script></body></html>';
+            document.body.append(frame);
+            return frame;
+        `, [kind, scenario]);
+        await request(base + '/frame', 'POST', { id: frame });
+        try {
+            await waitFor(() => execute('return typeof window.MentionJS'),
+                value => value === 'function', 'Scaled root fixture did not load');
+            await execute(`
+                const host = document.getElementById('host');
+                host.focus({preventScroll:true});
+                if (host.tagName === 'TEXTAREA') {
+                    host.value = 'prefix '; host.setSelectionRange(7,7);
+                } else window.getSelection().collapse(host.firstChild,7);
+                window.scrollTo(0, arguments[0]);
+                window.__instance = new MentionJS(host, { debounceDelay: 0,
+                    searchFunction: async () => Array.from({length:10}, (_,i) => ({id:i,name:'Alice '+i})) });
+            `, [scenario.scroll || 0]);
+            await sendKeys('@');
+            const geometry = await waitFor(() => execute(`
+                const list = document.querySelector('.mention-dropdown.active');
+                if (!list || getComputedStyle(list).opacity !== '1') return null;
+                const host = document.getElementById('host');
+                let anchor;
+                if (host.tagName === 'TEXTAREA') {
+                    // Independent inline glyph reference with identical
+                    // authored layout dimensions and ancestor transforms.
+                    const range = document.createRange(), reference = document.getElementById('reference');
+                    range.setStart(reference.firstChild,7); range.setEnd(reference.firstChild,8);
+                    anchor = range.getBoundingClientRect();
+                } else anchor = host.querySelector('span.mention').getBoundingClientRect();
+                const box = list.getBoundingClientRect();
+                return { anchor: {left:anchor.left,top:anchor.top,bottom:anchor.bottom},
+                    box: {left:box.left,top:box.top,right:box.right,bottom:box.bottom,width:box.width},
+                    width:innerWidth,height:innerHeight };
+            `), Boolean, 'Scaled root suggestions did not become visible');
+            const { anchor, box, width, height } = geometry;
+            const x = Math.max(10, Math.min(anchor.left, width - 10 - box.width));
+            const alignedY = scenario.above ? Math.abs(box.bottom - anchor.top) : Math.abs(box.top - anchor.bottom);
+            assert(Math.abs(box.left - x) < 3 && alignedY < 3 &&
+                box.left >= 9 && box.right <= width - 9 && box.top >= 9 && box.bottom <= height - 9,
+                'Scaled root anchor/clamp mismatch: ' + JSON.stringify({kind,scenario,geometry}));
+            rootGeometryChecks++;
+            await execute('window.__instance.destroy()');
+        } finally {
+            await request(base + '/frame', 'POST', { id: null });
+            await execute('arguments[0].remove();', [frame]);
+        }
+    }
+    console.log(`MentionJS ${BROWSER} ${BUNDLE} scaled root anchor: ${rootGeometryChecks} native cases passed`);
+
     await execute('window.__browserSmokePassed = true; return true;');
     console.log(`MentionJS ${BROWSER} ${BUNDLE} smoke tests passed`);
 } catch (error) {

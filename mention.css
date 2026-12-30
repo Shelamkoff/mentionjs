@@ -14,8 +14,8 @@
     overflow-y: auto;
     overflow-x: hidden;
     z-index: 9999;
-    min-width: min(220px, calc(100vw - 20px));
-    max-width: calc(100vw - 20px);
+    min-width: min(220px, var(--mention-dropdown-available-width, calc(100vw - 20px)));
+    max-width: var(--mention-dropdown-available-width, calc(100vw - 20px));
     box-sizing: border-box;
     font-family: inherit;
 

@@ -205,6 +205,38 @@
         return range;
     }
 
+    function readScaledRootCoordinateSpace() {
+        const scaled = [document.body, document.documentElement].some(node => {
+            const style = window.getComputedStyle(node);
+            const zoom = parseFloat(style.zoom);
+            return (style.transform && style.transform !== 'none') ||
+                (Number.isFinite(zoom) && zoom !== 1);
+        });
+        if (!scaled) return null;
+
+        // A transformed/zoomed root can establish a different coordinate
+        // space for body-attached absolute children. Measure its origin
+        // and positive axis scales rather than guessing from scroll or
+        // offsetParent metrics (which vary between engines for CSS zoom).
+        const probe = createElement('div');
+        probe.style.cssText = 'all:initial;position:absolute;display:block;left:0;top:0;width:100px;height:100px;visibility:hidden;pointer-events:none;';
+        document.body.appendChild(probe);
+        try {
+            const bounds = probe.getBoundingClientRect();
+            const scaleX = bounds.width / 100;
+            const scaleY = bounds.height / 100;
+            if (!(scaleX > 0) || !(scaleY > 0) ||
+                !Number.isFinite(scaleX) || !Number.isFinite(scaleY)) return null;
+            return {
+                originX: bounds.left + window.scrollX,
+                originY: bounds.top + window.scrollY,
+                scaleX, scaleY,
+            };
+        } finally {
+            probe.remove();
+        }
+    }
+
     class DropdownUI {
         constructor(options, id) {
             this._options = options;
@@ -432,15 +464,16 @@
         }
 
         // Synchronous variant — use inside requestAnimationFrame to avoid double-rAF delay.
-        positionRaw({ top, left, cursorY, lineHeight = 20 }) {
+        positionRaw({ top, left, cursorY, lineHeight = 20, coordinateSpace }) {
             if (!this._el) return;
-            this._positionRaw({ top, left, cursorY, lineHeight });
+            this._positionRaw({ top, left, cursorY, lineHeight, coordinateSpace });
         }
 
-        _positionRaw({ top, left, cursorY, lineHeight }) {
+        _positionRaw({ top, left, cursorY, lineHeight, coordinateSpace }) {
             const layout = this._layout;
             const element = this._el;
             if (!layout || !element) return;
+            if (coordinateSpace === undefined) coordinateSpace = readScaledRootCoordinateSpace();
 
             const margin = 10;
             const vw = window.innerWidth;
@@ -452,12 +485,15 @@
             // containing block. A positioned body (or document root) instead
             // uses that element's padding edge. Convert document coordinates
             // before measuring the list or clamping it to the viewport.
-            let originX = 0, originY = 0;
+            let originX = coordinateSpace?.originX ?? 0;
+            let originY = coordinateSpace?.originY ?? 0;
+            const scaleX = coordinateSpace?.scaleX ?? 1;
+            const scaleY = coordinateSpace?.scaleY ?? 1;
             const positioned = node => {
                 const position = window.getComputedStyle(node).position;
                 return position && position !== 'static';
             };
-            const containingBlock = [document.body, document.documentElement].find(positioned);
+            const containingBlock = coordinateSpace ? null : [document.body, document.documentElement].find(positioned);
             if (containingBlock) {
                 const bounds = containingBlock.getBoundingClientRect();
                 const pageScroller = containingBlock === document.scrollingElement;
@@ -477,14 +513,19 @@
                     (pageScroller ? 0 : containingBlock.scrollTop);
             }
             if (layout !== this._layout) return;
-            top -= originY;
-            left -= originX;
+            top = (top - originY) / scaleY;
+            left = (left - originX) / scaleX;
 
             element.style.top = top + 'px';
             element.style.left = left + 'px';
+            if (coordinateSpace) {
+                element.style.setProperty('--mention-dropdown-available-width', Math.max(0, vw - margin * 2) / scaleX + 'px');
+            } else {
+                element.style.removeProperty('--mention-dropdown-available-width');
+            }
             // Measure at the larger available height. The default stylesheet
             // also caps the list at 240px and keeps long result sets scrollable.
-            element.style.setProperty('--mention-dropdown-available-height', Math.max(above, below) + 'px');
+            element.style.setProperty('--mention-dropdown-available-height', Math.max(above, below) / scaleY + 'px');
             const rect = element.getBoundingClientRect();
             if (layout !== this._layout) return;
 
@@ -498,11 +539,11 @@
 
             const placeAbove = rect.height > below && above > below;
             const availableHeight = placeAbove ? above : below;
-            element.style.setProperty('--mention-dropdown-available-height', availableHeight + 'px');
+            element.style.setProperty('--mention-dropdown-available-height', availableHeight / scaleY + 'px');
             // When the upper side is chosen it already had the larger limit
             // during measurement; its measured height is the final height.
-            element.style.top = (placeAbove ? top - rect.height - lineHeight : top) + 'px';
-            element.style.left = (left + horizontalOffset) + 'px';
+            element.style.top = (placeAbove ? top - (rect.height + lineHeight) / scaleY : top) + 'px';
+            element.style.left = (left + horizontalOffset / scaleX) + 'px';
             element.classList.add('active');
         }
 
@@ -3144,6 +3185,7 @@
                 const cursorPos = tokenStart !== null ? tokenStart : el.selectionStart;
                 const value = el.value;
                 const cs = window.getComputedStyle(el);
+                const coordinateSpace = readScaledRootCoordinateSpace();
 
                 const mirror = document.createElement('div');
                 const copyProps = [
@@ -3201,9 +3243,11 @@
                 const scaleX = el.offsetWidth ? elRect.width / el.offsetWidth : 1;
                 const scaleY = el.offsetHeight ? elRect.height / el.offsetHeight : 1;
                 const scrollbarLeft = Math.max(0, el.clientLeft - Math.round(borderLeft));
-                const relX = markerRect.left - mirrorRect.left + scrollbarLeft - el.scrollLeft;
-                const relY = markerRect.bottom - mirrorRect.top - el.scrollTop;
-                const lineHeight = (markerRect.height || parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.4 || 20) * scaleY;
+                const mirrorScaleX = coordinateSpace?.scaleX ?? 1;
+                const mirrorScaleY = coordinateSpace?.scaleY ?? 1;
+                const relX = (markerRect.left - mirrorRect.left) / mirrorScaleX + scrollbarLeft - el.scrollLeft;
+                const relY = (markerRect.bottom - mirrorRect.top) / mirrorScaleY - el.scrollTop;
+                const lineHeight = (markerRect.height / mirrorScaleY || parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.4 || 20) * scaleY;
                 const cursorY = elRect.top + relY * scaleY;
 
                 this._ui.positionRaw({
@@ -3211,6 +3255,7 @@
                     left: elRect.left + relX * scaleX + window.scrollX,
                     cursorY,
                     lineHeight,
+                    coordinateSpace,
                 });
             });
         }
