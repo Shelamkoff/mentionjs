@@ -3314,6 +3314,22 @@ describe('MentionJS controlled native textarea input', () => {
 
 
 describe('MentionJS runtime option validation', () => {
+    it.each([
+        'trigger', 'debounceDelay', 'provideSearchContext',
+        'emitInputOnProgrammaticChange', 'noResultsText', 'dropdownClass',
+    ])('uses the default when an optional %s is forwarded as undefined', (key) => {
+        const textarea = document.createElement('textarea');
+        document.body.appendChild(textarea);
+        const mention = MentionJS.create(textarea, { [key]: undefined });
+        const onInput = vi.fn();
+        textarea.addEventListener('input', onInput);
+
+        mention.push({ id: 1, name: 'Alice' });
+        expect(textarea.value).toBe('@Alice ');
+        expect(onInput).not.toHaveBeenCalled();
+        mention.destroy();
+    });
+
     it('rejects non-function callback options at construction time', () => {
         const textarea = document.createElement('textarea');
         document.body.appendChild(textarea);

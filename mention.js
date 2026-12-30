@@ -1028,7 +1028,12 @@
                 throw new Error('MentionJS: this editing host already has an active instance');
             }
 
-            this._opts = Object.assign({}, DEFAULTS, options);
+            this._opts = Object.assign({}, options);
+            // Forwarded optional values behave like omitted options. Leave
+            // explicit null and all other invalid values to normal validation.
+            for (const [key, fallback] of Object.entries(DEFAULTS)) {
+                if (this._opts[key] === undefined) this._opts[key] = fallback;
+            }
             // Preserve the v1 search boundary behavior:
             // rich text accepts spaces in a person's name, textarea ends
             // at whitespace unless the caller explicitly opts in.
