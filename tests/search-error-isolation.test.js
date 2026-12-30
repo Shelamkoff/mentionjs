@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { runInNewContext } from 'node:vm';
 import MentionModule from '../mention.js';
 
 const MentionJS = MentionModule?.default ?? MentionModule;
@@ -312,6 +313,58 @@ it('contains asynchronous warning failures during a provider outage', async () =
     } finally {
         console.warn = original;
     }
+});
+
+describe('ignored warning completion', () => {
+    it.each([
+        ['provider', 'promise'], ['provider', 'thenable'], ['provider', 'foreign'],
+        ['renderer', 'promise'], ['renderer', 'thenable'], ['renderer', 'foreign'],
+    ])('does not forward the fulfilled %s warning result (%s)', async (source, kind) => {
+        let reads = 0;
+        let first = true;
+        const value = { get then() { reads++; return undefined; } };
+        const failure = new Error(source + ' unavailable');
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => kind === 'promise'
+            ? Promise.resolve(value)
+            : kind === 'foreign' ? runInNewContext('Promise.resolve(value)', { value })
+                : { then(resolve) { resolve(value); } });
+        const { field, instance } = makeTextarea({
+            debounceDelay: 0,
+            searchFunction: async () => {
+                if (source === 'provider' && first) { first = false; throw failure; }
+                return [{ id: 1, name: 'Alice' }];
+            },
+            renderItem: source === 'renderer' ? () => {
+                if (first) { first = false; throw failure; }
+                return null;
+            } : null,
+        });
+        field.focus();
+        typeQuery(field, '');
+        await vi.waitFor(() => expect(warn).toHaveBeenCalledExactlyOnceWith(
+            source === 'provider' ? 'MentionJS: search failed' : 'MentionJS: renderItem failed',
+            failure
+        ));
+        // Let the logger fulfillment and attached reactions settle before
+        // asserting that its application-owned result was not inspected again.
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(reads).toBe(1);
+
+        if (source === 'provider') {
+            expect(document.querySelector('.mention-dropdown')).toBeNull();
+            instance.clear();
+            typeQuery(field, 'a');
+        }
+        const option = await vi.waitFor(() => {
+            const row = document.querySelector('[role="option"]');
+            expect(row?.textContent).toContain('Alice');
+            return row;
+        });
+        option.click();
+        expect(field.value).toBe('@Alice ');
+        expect(instance.getMentions()).toEqual([{ id: 1, name: 'Alice', start: 0, end: 6 }]);
+        expect(warn).toHaveBeenCalledTimes(1);
+    });
 });
 
 it('does not replace a query started by renderLoading with an obsolete page fetch', async () => {

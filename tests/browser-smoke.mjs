@@ -4551,6 +4551,73 @@ try {
     }
     console.log(`MentionJS ${BROWSER} ${BUNDLE} settled selection callback: ${settledSelectionChecks} native cases passed`);
 
+    // Host warning hooks may return a Promise. Discard both settlements
+    // without forwarding successful logging data into another Promise.
+    let settledWarningChecks = 0;
+    for (const editor of ['textarea', 'editor'])
+    for (const source of ['provider', 'renderer'])
+    for (const kind of ['promise', 'thenable']) {
+        await request(base + '/url', 'POST', {url:fixtureUrl});
+        await execute(`
+            const [editor,source,kind] = arguments;
+            const host = document.getElementById(editor);
+            host.focus();
+            const s = window.__settledWarning = {host,reads:0,selected:[],warnings:[],unhandled:[]};
+            window.addEventListener('unhandledrejection', event => {
+                s.unhandled.push(String(event.reason));
+                event.preventDefault();
+            });
+            console.warn = (...args) => {
+                s.warnings.push(String(args[0]));
+                const value = {accepted:true};
+                Object.defineProperty(value,'then',{get(){
+                    if (++s.reads === 1) return undefined;
+                    throw new Error('fulfilled logger result re-inspected');
+                }});
+                return kind === 'promise' ? Promise.resolve(value) : {then(resolve){resolve(value)}};
+            };
+            let first = true;
+            s.instance = new MentionJS(host,{
+                debounceDelay:0,
+                searchFunction:async () => {
+                    if (source === 'provider' && first) { first = false; throw new Error('provider offline'); }
+                    return [{id:'bob',name:'Bob'}];
+                },
+                renderItem:source === 'renderer' ? () => {
+                    if (first) { first = false; throw new Error('renderer unavailable'); }
+                    return null;
+                } : null,
+                onMentionSelect:item => s.selected.push(item),
+            });
+        `,[editor,source,kind]);
+        await sendKeys('@');
+        await waitFor(() => execute('return window.__settledWarning.warnings.length'), n=>n===1,'Warning was not reported');
+        await sleep(100);
+        if (source === 'provider') {
+            assert(!await execute('return !!document.querySelector(".mention-dropdown.active")'),
+                'Failed provider left its dropdown open');
+            await execute('window.__settledWarning.instance.clear()');
+            await sendKeys('@b');
+        }
+        await waitFor(() => execute('return !!document.querySelector(".mention-dropdown.active [role=option]")'),
+            Boolean,'Healthy suggestion or default rendering did not recover');
+        await sendKeys('\uE007');
+        const result = await execute(`
+            const s = window.__settledWarning;
+            return {reads:s.reads,selected:s.selected,warnings:s.warnings,unhandled:s.unhandled,
+                text:s.host.value ?? s.host.textContent,mentions:s.instance.getMentions()};
+        `);
+        const saved = editor === 'textarea' ? {id:'bob',name:'Bob',start:0,end:4} : {id:'bob',name:'Bob'};
+        const expected = source === 'provider' ? 'MentionJS: search failed' : 'MentionJS: renderItem failed';
+        assert(result.reads === 1 && isDeepStrictEqual(result.warnings,[expected]) && result.unhandled.length === 0 &&
+            isDeepStrictEqual(result.selected,[{id:'bob',name:'Bob'}]) &&
+            isDeepStrictEqual(result.mentions,[saved]) && result.text.replaceAll('\u00a0',' ') === '@Bob ',
+            'Logger fulfillment escaped its observation boundary: ' + JSON.stringify({editor,source,kind,result}));
+        await execute('window.__settledWarning.instance.destroy()');
+        settledWarningChecks++;
+    }
+    console.log(`MentionJS ${BROWSER} ${BUNDLE} settled warning callback: ${settledWarningChecks} native cases passed`);
+
     await execute('window.__browserSmokePassed = true; return true;');
     console.log(`MentionJS ${BROWSER} ${BUNDLE} smoke tests passed`);
 } catch (error) {

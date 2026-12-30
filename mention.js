@@ -55,7 +55,17 @@
     function warnSafely(message, detail) {
         try {
             const result = console.warn(message, detail);
-            if (result !== undefined) void Promise.resolve(result).catch(() => {});
+            if (result !== undefined) {
+                const ignore = () => {};
+                try {
+                    // Observe native Promises in any realm without forwarding
+                    // their already-assimilated, unused fulfillment value.
+                    Promise.prototype.then.call(result, ignore, ignore);
+                } catch (_) {
+                    // Ordinary thenables still use native assimilation.
+                    void Promise.resolve(result).then(ignore, ignore);
+                }
+            }
         } catch (_) {
             // A failing logging hook must not break editing or async cleanup.
         }
