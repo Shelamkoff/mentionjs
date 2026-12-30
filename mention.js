@@ -1977,11 +1977,14 @@
                 e.preventDefault();
                 if (isActive && this._searchSession.items.length > 0) return;
 
+                const unfinished = this._hasPendingUncommittedToken(span);
                 span.classList.remove('active');
-                // The active span may be replaced by plain text on close.
-                setCaretAfterNode(span);
+                // Unwrapping maps an inside endpoint to the replacement text.
+                // A native outside Range may instead move before that text.
+                if (unfinished) setCaretAt(span, span.childNodes.length);
+                else setCaretAfterNode(span);
                 this._closeDropdown();
-                if (this._insertBr(window.getSelection())) {
+                if (this._insertBr(window.getSelection(), unfinished)) {
                     this._dispatchContentEditableInput(e.inputType);
                 }
                 return;
@@ -2127,6 +2130,10 @@
             }
 
             if (e.key === 'Enter') {
+                // A pending query has no visible result to accept. Let the
+                // native linebreak intent reach beforeinput, including host
+                // cancellation, rather than swallowing the editing key.
+                if (this._hasPendingUncommittedToken(span)) return;
                 if (span?.classList.contains('active') || this._ui.el) {
                     e.preventDefault();
                     if (this._searchSession.items.length > 0) {
@@ -2830,13 +2837,41 @@
             return this._deleteEdgeCharacter(next, false);
         }
 
-        _insertBr(sel) {
+        _hasPendingUncommittedToken(span) {
+            return span === this._mentionSpan && span?.classList.contains('active') &&
+                this._searchSession.items.length === 0 && !this._ui.el?.classList.contains('active') &&
+                !(span.hasAttribute('data-mention-id') && span.hasAttribute('data-mention-name'));
+        }
+
+        _hasFollowingInlineContent(node) {
+            for (let current = node; current && current !== this._el; current = current.parentNode) {
+                for (let next = current.nextSibling; next; next = next.nextSibling) {
+                    const edge = this._findEdgeEditableNode(next, false, true);
+                    if (edge) return edge.tagName === 'BR' || !this._isBlockBoundaryElement(edge);
+                    if (next.nodeType === Node.ELEMENT_NODE &&
+                        next.matches('img, input, video, audio, canvas, svg, iframe, object, embed, select, textarea')) {
+                        return true;
+                    }
+                }
+                const parent = current.parentNode;
+                if (!parent || parent === this._el || this._isBlockBoundaryElement(parent)) break;
+            }
+            return false;
+        }
+
+        _insertBr(sel, ensureTrailingCaret = false) {
             if (!sel.rangeCount) return false;
 
             const range = sel.getRangeAt(0);
             range.deleteContents();
             const br = document.createElement('br');
             range.insertNode(br);
+            // At the end of an editing line, a lone BR can leave native
+            // typing before the break. A terminal placeholder permits the
+            // next character to enter the new line without an extra break.
+            if (ensureTrailingCaret && !this._hasFollowingInlineContent(br)) {
+                br.after(document.createElement('br'));
+            }
             range.setStartAfter(br);
             range.collapse(true);
             sel.removeAllRanges();

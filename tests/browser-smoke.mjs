@@ -1645,6 +1645,95 @@ try {
         }
     }
 
+    // A pending rich-text token must allow the native linebreak intent,
+    // including the host's cancellation, rather than consuming Enter.
+    // Compare the subsequent text with the same edit in plain native CE.
+    for (const previous of [false, true]) {
+        for (const [action, key] of [['Enter', '\uE007'], ['Shift+Enter', '\uE008\uE007\uE000']]) {
+            for (const mode of ['terminal', 'following', 'existing-br', 'formatted', 'formatted-terminal', 'repeat', 'cancel']) {
+                const initialize = `
+                    const [previous, mode, plain] = arguments;
+                    const editor = document.getElementById('editor');
+                    editor.style.whiteSpace = 'pre-wrap';
+                    const prefix = plain ? 'prefix @a' : 'prefix ';
+                    if (mode.startsWith('formatted')) editor.innerHTML = '<strong>' + prefix + '</strong>' + (mode === 'formatted' ? 'tail' : '');
+                    else if (mode === 'existing-br') editor.innerHTML = prefix + '<br>tail';
+                    else editor.textContent = prefix + (mode === 'following' ? 'tail' : '');
+                    const node = mode.startsWith('formatted') ? editor.querySelector('strong').firstChild : editor.firstChild;
+                    editor.focus();
+                    const range = document.createRange();
+                    range.setStart(node, prefix.length); range.collapse(true);
+                    getSelection().removeAllRanges(); getSelection().addRange(range);
+                    const state = window.__pendingRich = {editor, requests: [], events: [], selected: []};
+                    if (mode === 'cancel') editor.addEventListener('beforeinput', event => {
+                        if (['insertParagraph', 'insertLineBreak'].includes(event.inputType)) event.preventDefault();
+                    });
+                    if (!plain) state.instance = new MentionJS(editor, {
+                        debounceDelay: 0, provideSearchContext: true,
+                        searchFunction(query, page, {signal}) {
+                            if (previous && query === '') return Promise.resolve([{id: 1, name: 'Alice'}]);
+                            return new Promise(resolve => state.requests.push({query, signal, resolve}));
+                        },
+                        onMentionSelect(data) { state.selected.push(data); },
+                    });
+                    editor.addEventListener('keydown', event => {
+                        if (event.key === 'Enter') state.events.push({kind: 'key', trusted: event.isTrusted, prevented: event.defaultPrevented});
+                    });
+                    for (const kind of ['beforeinput', 'input']) editor.addEventListener(kind, event => {
+                        if (['insertParagraph', 'insertLineBreak'].includes(event.inputType)) {
+                            state.events.push({kind, trusted: event.isTrusted, type: event.inputType});
+                        }
+                    });
+                `;
+                await request(base + '/url', 'POST', {url: fixtureUrl});
+                await execute(initialize, [previous, mode, false]);
+                await sendKeys('@');
+                if (previous) await waitFor(() => execute("return !!document.querySelector('.mention-dropdown.active')"), Boolean, 'First rich mention did not open');
+                await sendKeys('a');
+                await waitFor(() => execute("return window.__pendingRich.requests.some(r => r.query === 'a' && !r.signal.aborted)"),
+                    Boolean, 'Pending rich query did not start');
+                const original = await execute("return window.__pendingRich.editor.innerHTML");
+                await sendKeys(key);
+                const result = await execute(`
+                    const s = window.__pendingRich;
+                    return {html: s.editor.innerHTML, events: s.events, aborted: s.requests.at(-1).signal.aborted,
+                        selected: s.selected, mentions: s.instance.getMentions()};
+                `);
+                const label = JSON.stringify({previous, action, mode, result});
+                assert(result.events[0]?.kind === 'key' && result.events[0].trusted && !result.events[0].prevented &&
+                    result.events.some(e => e.kind === 'beforeinput' && e.trusted) && !result.selected.length && !result.mentions.length,
+                    'Pending contenteditable Enter did not reach native beforeinput: ' + label);
+                if (mode === 'cancel') {
+                    assert(result.html === original && !result.aborted && !result.events.some(e => e.kind === 'input'),
+                        'Host cancellation retired pending rich token: ' + label);
+                    await execute("for (const r of window.__pendingRich.requests) r.resolve([{id: 2, name: 'Late'}]);");
+                    await waitFor(() => execute("return !!document.querySelector('.mention-dropdown.active')"), Boolean, 'Canceled edit lost its live request');
+                    continue;
+                }
+                assert(result.aborted && result.events.filter(e => e.kind === 'input').length === 1,
+                    'Pending rich linebreak did not retire exactly once: ' + label);
+                if (mode === 'repeat') await sendKeys(key);
+                await sendKeys('z');
+                await execute("for (const r of window.__pendingRich.requests) r.resolve([{id: 2, name: 'Late'}]);");
+                const actual = await execute(`
+                    const s = window.__pendingRich;
+                    return {text: s.editor.innerText, dropdown: !!document.querySelector('.mention-dropdown'),
+                        mentions: s.instance.getMentions(), selected: s.selected};
+                `);
+                assert(!actual.dropdown && !actual.mentions.length && !actual.selected.length,
+                    'Late rich results reopened the released token: ' + JSON.stringify(actual));
+                await request(base + '/url', 'POST', {url: fixtureUrl});
+                await execute(initialize, [previous, mode, true]);
+                await sendKeys(key);
+                if (mode === 'repeat') await sendKeys(key);
+                await sendKeys('z');
+                const native = await execute("return window.__pendingRich.editor.innerText");
+                assert(actual.text === native, 'Pending rich linebreak changed subsequent native typing: ' +
+                    JSON.stringify({previous, action, mode, actual, native}));
+            }
+        }
+    }
+
     // Escape dismisses the specific trigger, not whichever @ later occupies
     // its original offset. Native edits can shift, overwrite or undo it.
     for (const scenario of ['shift-prefix', 'new-earlier-token', 'replace-trigger', 'retain', 'delete-retype', 'prefix-undo', 'caret-return']) {

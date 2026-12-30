@@ -3948,7 +3948,10 @@ describe('MentionJS detached active-token editing regressions', () => {
         expect(change.defaultPrevented).toBe(true);
         expect(editor.textContent).toBe('@a');
         expect(editor.querySelector('span.mention')).toBeNull();
-        expect(editor.querySelector('br')).not.toBeNull();
+        expect(editor.innerHTML).toBe('@a<br><br>');
+        expect(window.getSelection().anchorNode).toBe(editor);
+        expect(editor.childNodes[window.getSelection().anchorOffset - 1].tagName).toBe('BR');
+        expect(editor.childNodes[window.getSelection().anchorOffset].tagName).toBe('BR');
         mention.destroy();
     });
 });
@@ -5765,5 +5768,105 @@ describe('MentionJS canceled native input leaves no hidden boundary marker', () 
         await vi.waitFor(() => expect(editor.textContent.includes('\u200B')).toBe(false));
         expect(mention.getMentions()).toEqual([{ id: '1', name: 'Bob' }]);
         mention.destroy();
+    });
+});
+
+
+describe('MentionJS pending contenteditable Enter', () => {
+    it.each([false, true].flatMap(previous => [false, true].flatMap(shiftKey =>
+        [false, true].map(cancel => ({previous, shiftKey, cancel})))))(
+        'keeps the native linebreak key while suggestions are pending (previous=$previous, shift=$shiftKey, canceled=$cancel)',
+        async ({previous, shiftKey, cancel}) => {
+            const editor = document.createElement('div');
+            editor.contentEditable = 'true';
+            editor.setAttribute('contenteditable', 'true');
+            document.body.appendChild(editor);
+            const requests = [];
+            const onMentionSelect = vi.fn();
+            const type = shiftKey ? 'insertLineBreak' : 'insertParagraph';
+            if (cancel) editor.addEventListener('beforeinput', event => {
+                if (event.inputType === type) event.preventDefault();
+            });
+            const mention = new MentionJS(editor, {
+                debounceDelay: 0, provideSearchContext: true, onMentionSelect,
+                searchFunction(query, page, {signal}) {
+                    if (previous && query === '') return Promise.resolve([{id: 1, name: 'Alice'}]);
+                    return new Promise(resolve => requests.push({query, signal, resolve}));
+                },
+            });
+            try {
+                editor.focus(); setCaret(editor, 0);
+                beforeInput(editor, 'insertText', '@');
+                if (previous) {
+                    await vi.waitFor(() => expect(document.querySelector('.mention-dropdown.active')).not.toBeNull());
+                    const span = editor.querySelector('span.mention.active');
+                    span.firstChild.appendData('a');
+                    setCaret(span.firstChild, 2);
+                    editor.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: 'insertText', data: 'a'}));
+                }
+                await vi.waitFor(() => expect(requests).toHaveLength(1));
+                expect(Boolean(document.querySelector('.mention-dropdown'))).toBe(previous);
+                expect(document.querySelector('.mention-dropdown.active')).toBeNull();
+                const original = editor.innerHTML;
+                const event = new KeyboardEvent('keydown', {key: 'Enter', shiftKey, bubbles: true, cancelable: true});
+                editor.dispatchEvent(event);
+                expect(event.defaultPrevented).toBe(false);
+                // jsdom does not dispatch the native default beforeinput.
+                const inputEvent = beforeInput(editor, type);
+                expect(inputEvent.defaultPrevented).toBe(true);
+                if (cancel) {
+                    expect(editor.innerHTML).toBe(original);
+                    expect(requests[0].signal.aborted).toBe(false);
+                } else {
+                    expect(editor.innerHTML).toBe((previous ? '@a' : '@') + '<br><br>');
+                    expect(requests[0].signal.aborted).toBe(true);
+                }
+                requests[0].resolve([{id: 2, name: 'Late'}]);
+                if (cancel) await vi.waitFor(() => expect(document.querySelector('.mention-dropdown.active')).not.toBeNull());
+                else {
+                    await new Promise(resolve => setTimeout(resolve, 5));
+                    expect(document.querySelector('.mention-dropdown')).toBeNull();
+                }
+                expect(mention.getMentions()).toEqual([]);
+                expect(onMentionSelect).not.toHaveBeenCalled();
+            } finally { mention.destroy(); }
+        }
+    );
+
+    it('does not change Enter for a saved span with an active pending search', () => {
+        const editor = document.createElement('div');
+        editor.setAttribute('contenteditable', 'true');
+        document.body.appendChild(editor);
+        const mention = new MentionJS(editor);
+        try {
+            mention.push({id: 'saved', name: 'Alice'});
+            const span = editor.querySelector('span.mention');
+            span.classList.add('active');
+            mention._mentionSpan = span;
+            editor.focus(); setCaret(span.firstChild, span.textContent.length);
+            const event = new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true});
+            editor.dispatchEvent(event);
+            expect(event.defaultPrevented).toBe(true);
+            expect(editor.querySelector('br')).toBeNull();
+            expect(mention.getMentions()).toEqual([{id: 'saved', name: 'Alice'}]);
+        } finally { mention.destroy(); }
+    });
+
+    it.each([{items: []}, {items: [{id: 'accepted', name: 'Alice'}]}])('retains settled visible Enter behavior ($items)', async ({items}) => {
+        const editor = document.createElement('div');
+        editor.setAttribute('contenteditable', 'true');
+        document.body.appendChild(editor);
+        const mention = new MentionJS(editor, {searchFunction: async () => items});
+        try {
+            editor.focus(); setCaret(editor, 0);
+            beforeInput(editor, 'insertText', '@');
+            await vi.waitFor(() => expect(document.querySelector('.mention-dropdown.active')).not.toBeNull());
+            const event = new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true});
+            editor.dispatchEvent(event);
+            expect(event.defaultPrevented).toBe(true);
+            expect(editor.querySelector('br')).toBeNull();
+            expect(mention.getMentions()).toEqual(items);
+            expect(document.querySelector('.mention-dropdown')).toBeNull();
+        } finally { mention.destroy(); }
     });
 });
