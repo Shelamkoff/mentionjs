@@ -20,3 +20,16 @@ mention.destroy();
 
 // @ts-expect-error a mention name is required
 mention.push({ id: 1 });
+
+// Search callbacks are invoked without a receiver. A method requiring a
+// receiver must be bound before being provided to MentionJS.
+const provider = {
+    suffix: '!',
+    async search(this: { suffix: string }, query: string) {
+        return [{ id: 2, name: query + this.suffix }];
+    },
+};
+const boundSearch: MentionJS.SearchFunction = provider.search.bind(provider);
+// @ts-expect-error a detached search callback cannot require a receiver
+const detachedSearch: MentionJS.SearchFunction = provider.search;
+MentionJS.create(editor, { searchFunction: boundSearch });

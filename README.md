@@ -116,13 +116,14 @@ While suggestions are open, editor resizing also repositions the list when
 
 ```ts
 type SearchFunction = (
+    this: void,
     query: string,
     nextPageUrl?: string | null,
     context?: { signal?: AbortSignal }
 ) => Promise<SearchResult | MentionItem[]>;
 ```
 
-Must return a Promise resolving to:
+The search function is invoked without a receiver; bind object methods that use `this` before passing them. It must return a Promise resolving to:
 
 ```js
 {

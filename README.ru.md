@@ -117,11 +117,14 @@ const m = new MentionJS(element, options);
 
 ```ts
 type SearchFunction = (
+    this: void,
     query: string,
     nextPageUrl?: string | null,
     context?: { signal?: AbortSignal }
 ) => Promise<SearchResult | MentionItem[]>;
 ```
+
+Функция поиска вызывается без объекта-получателя; методы, использующие `this`, нужно предварительно привязать через `bind`.
 
 Должна вернуть Promise, который резолвится в:
 

@@ -21,7 +21,9 @@ declare namespace MentionJS {
         signal?: AbortSignal;
     }
 
+    /** Invoked without a receiver. Bind receiver-dependent methods first. */
     type SearchFunction = (
+        this: void,
         query: string,
         nextPageUrl?: string | null,
         context?: SearchContext
