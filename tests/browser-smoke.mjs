@@ -3707,6 +3707,82 @@ try {
         }
     }
 
+    // push() uses only an actively focused host selection. Clicking an
+    // external action may leave a dormant editor range in the browser.
+    for (const kind of ['textarea', 'rich']) for (const focused of [false, true]) for (const selected of [false, true]) {
+        await execute(`
+            const [kind, selected] = arguments;
+            const host = document.createElement(kind === 'textarea' ? 'textarea' : 'div');
+            host.style.cssText = 'display:block;width:300px;min-height:44px';
+            if (kind === 'textarea') host.value = 'prefix tail';
+            else { host.contentEditable = 'true'; host.textContent = 'prefix tail'; }
+            const button = document.createElement('button'); button.textContent = 'Insert mention';
+            const wrapper = document.createElement('section');
+            wrapper.style.cssText = 'position:fixed;left:10px;top:10px;z-index:10000;background:white';
+            wrapper.append(host, button); document.body.append(wrapper);
+            const instance = new MentionJS(host);
+            const state = window.__pushFocus = { host, button, wrapper, instance };
+            const selectionOffsets = () => {
+                if (kind === 'textarea') return [host.selectionStart, host.selectionEnd];
+                const sel = window.getSelection();
+                if (!sel.rangeCount) return null;
+                const range = sel.getRangeAt(0);
+                if (!host.contains(range.startContainer) || !host.contains(range.endContainer)) return null;
+                const prefix = document.createRange(); prefix.selectNodeContents(host);
+                prefix.setEnd(range.startContainer, range.startOffset);
+                const start = prefix.toString().length;
+                prefix.setEnd(range.endContainer, range.endOffset);
+                return [start, prefix.toString().length];
+            };
+            state.read = () => ({ text: kind === 'textarea' ? host.value : host.textContent,
+                hostFocused: document.activeElement === host, buttonFocused: document.activeElement === button,
+                offsets: selectionOffsets(), mentions: instance.getMentions() });
+            state.insert = event => {
+                state.before = { ...state.read(), trusted: event?.isTrusted ?? false };
+                instance.push({ id: 7, name: 'Alice' });
+            };
+            button.addEventListener('click', state.insert);
+            host.focus();
+            if (kind === 'textarea') host.setSelectionRange(0, selected ? 6 : 0);
+            else {
+                const range = document.createRange(); range.setStart(host.firstChild, 0); range.setEnd(host.firstChild, selected ? 6 : 0);
+                const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
+            }
+        `, [kind, selected]);
+        try {
+            const initial = await execute('return window.__pushFocus.read()');
+            assert(initial.hostFocused && isDeepStrictEqual(initial.offsets, [0, selected ? 6 : 0]),
+                'push focus fixture did not establish the active range: ' + JSON.stringify({ kind, focused, selected, initial }));
+            if (focused) await execute('window.__pushFocus.insert()');
+            else {
+                const point = await execute(`
+                    const r = window.__pushFocus.button.getBoundingClientRect();
+                    return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+                `);
+                await request(base + '/actions', 'POST', { actions: [{ type: 'pointer', id: 'mouse',
+                    parameters: { pointerType: 'mouse' }, actions: [
+                        { type: 'pointerMove', origin: 'viewport', duration: 0, ...point },
+                        { type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 },
+                    ] }] });
+            }
+            const observed = await execute('return { before: window.__pushFocus.before, after: window.__pushFocus.read() }');
+            const { before, after } = observed;
+            const expected = focused ? (selected ? '@Alice tail' : '@Alice prefix tail') : 'prefix tail@Alice ';
+            const position = focused ? 7 : expected.length;
+            const start = focused ? 0 : 'prefix tail'.length;
+            const record = kind === 'textarea' ? { id: 7, name: 'Alice', start, end: start + 6 } : { id: '7', name: 'Alice' };
+            assert(before.text === 'prefix tail' && before.hostFocused === focused && before.buttonFocused === !focused &&
+                before.trusted === !focused && isDeepStrictEqual(before.offsets, [0, selected ? 6 : 0]),
+                'push fixture did not retain the expected selection/focus: ' + JSON.stringify({ kind, focused, selected, before }));
+            assert(after.text.replace(/\u00A0/g, ' ') === expected && after.hostFocused &&
+                isDeepStrictEqual(after.offsets, [position, position]) && isDeepStrictEqual(after.mentions, [record]),
+                'push used the wrong selection: ' + JSON.stringify({ kind, focused, selected, observed }));
+        } finally {
+            await execute('const s = window.__pushFocus; s.instance.destroy(); s.wrapper.remove(); delete window.__pushFocus;');
+        }
+    }
+    console.log(`MentionJS ${BROWSER} ${BUNDLE} push focus: 8 native cases passed`);
+
     await execute('window.__browserSmokePassed = true; return true;');
     console.log(`MentionJS ${BROWSER} ${BUNDLE} smoke tests passed`);
 } catch (error) {

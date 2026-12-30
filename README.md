@@ -242,7 +242,7 @@ Textarea renders CRLF and lone CR in a display name as LF, matching the native v
 
 ### `push({ id, name })`
 
-Programmatically inserts a mention at the current cursor position, or at the end of the field if no cursor is active.
+Programmatically inserts a mention at the current cursor or replaces the selection while the textarea or contenteditable host is focused. If the host is not focused, it appends at the end of the field, ignoring any retained selection. The host is focused after insertion.
 
 ```js
 m.push({ id: 1, name: 'Alice' });

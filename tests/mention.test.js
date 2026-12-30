@@ -118,6 +118,67 @@ describe('MentionJS behavior invariants', () => {
         mention.destroy();
     });
 
+    it.each(['textarea', 'rich'].flatMap(kind => [false, true].flatMap(focused => [false, true].map(selected => [kind, focused, selected]))))(
+        'push honors actual focus in %s (focused: %s, selected: %s)', (kind, focused, selected) => {
+            const host = document.createElement(kind === 'textarea' ? 'textarea' : 'div');
+            const button = document.createElement('button');
+            if (kind === 'textarea') host.value = 'prefix tail';
+            else {
+                host.setAttribute('contenteditable', 'true');
+                host.textContent = 'prefix tail';
+            }
+            document.body.append(host, button);
+            const mention = new MentionJS(host);
+            try {
+                host.focus();
+                const end = selected ? 6 : 0;
+                if (kind === 'textarea') host.setSelectionRange(0, end);
+                else {
+                    const selection = window.getSelection();
+                    const range = document.createRange();
+                    range.setStart(host.firstChild, 0);
+                    range.setEnd(host.firstChild, end);
+                    selection.removeAllRanges();
+                    selection.addRange(range);
+                }
+                if (!focused) {
+                    button.focus();
+                    if (kind === 'rich') {
+                        // jsdom resets the range on focus transfer; model the
+                        // dormant range retained by a native browser after blur.
+                        const range = document.createRange();
+                        range.setStart(host.firstChild, 0);
+                        range.setEnd(host.firstChild, end);
+                        const selection = window.getSelection();
+                        selection.removeAllRanges();
+                        selection.addRange(range);
+                    }
+                }
+                expect(document.activeElement).toBe(focused ? host : button);
+                if (kind === 'rich') expect(window.getSelection().toString()).toBe(selected ? 'prefix' : '');
+                mention.push({ id: 7, name: 'Alice' });
+
+                const text = focused ? (selected ? '@Alice tail' : '@Alice prefix tail') : 'prefix tail@Alice ';
+                expect((kind === 'textarea' ? host.value : host.textContent).replace(/\u00A0/g, ' ')).toBe(text);
+                expect(document.activeElement).toBe(host);
+                const position = focused ? 7 : text.length;
+                if (kind === 'textarea') {
+                    const start = focused ? 0 : 'prefix tail'.length;
+                    expect(mention.getMentions()).toEqual([{ id: 7, name: 'Alice', start, end: start + 6 }]);
+                    expect([host.selectionStart, host.selectionEnd]).toEqual([position, position]);
+                } else {
+                    expect(mention.getMentions()).toEqual([{ id: '7', name: 'Alice' }]);
+                    const selection = window.getSelection();
+                    expect(selection.isCollapsed).toBe(true);
+                    const prefix = document.createRange();
+                    prefix.selectNodeContents(host);
+                    prefix.setEnd(selection.anchorNode, selection.anchorOffset);
+                    expect(prefix.toString().length).toBe(position);
+                }
+            } finally { mention.destroy(); }
+        }
+    );
+
     it('does not move textarea mention identity onto a different equal-looking token', () => {
         const textarea = document.createElement('textarea');
         document.body.appendChild(textarea);

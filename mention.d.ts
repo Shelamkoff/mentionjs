@@ -78,7 +78,7 @@ declare class MentionJS {
     /** Returns all committed mentions. */
     getMentions(): MentionJS.TextareaMention[] | MentionJS.ContentEditableMention[];
 
-    /** Programmatically insert a mention at the current cursor / end of field. */
+    /** Insert a mention at the focused cursor/selection, or append when the host is not focused. */
     push(data: { id: string | number; name: string }): void;
 
     /** Clear all content and committed mentions. */

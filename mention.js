@@ -3337,7 +3337,9 @@
                 const sel = window.getSelection();
                 let range = null;
 
-                if (sel?.rangeCount) {
+                // Browsers can retain an editing range after the host blurs.
+                // Match textarea: only a focused host has an active cursor.
+                if (this._isHostFocused() && sel?.rangeCount) {
                     const candidate = sel.getRangeAt(0);
                     if (this._ownsEditingRange(candidate)) {
                         range = candidate.cloneRange();
