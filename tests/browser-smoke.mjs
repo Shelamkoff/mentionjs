@@ -4634,6 +4634,75 @@ try {
     }
     console.log(`MentionJS ${BROWSER} ${BUNDLE} settled warning callback: ${settledWarningChecks} native cases passed`);
 
+    // Native internal drag combines two disjoint edits into one history
+    // transaction. Preserve untouched textarea mentions on Undo/Redo.
+    if (BROWSER === 'chrome') {
+        let dragHistoryChecks = 0;
+        for (const word of ['alpha','middle','omega']) {
+            await request(base + '/url','POST',{url:fixtureUrl});
+            const points = await execute(`
+                const word = arguments[0], host = document.getElementById('textarea');
+                document.getElementById('editor').style.display = 'none';
+                host.style.cssText = 'display:block;width:480px;height:80px;font:20px/32px monospace;padding:10px;border:1px solid;white-space:pre-wrap;';
+                host.value = 'alpha middle omega';
+                host.focus();
+                host.setSelectionRange(6,6);
+                const s = window.__dragHistory = {host,events:[]};
+                s.instance = new MentionJS(host,{debounceDelay:0,searchFunction:async()=>[]});
+                s.instance.push({id:'bob',name:'Bob'});
+                const next = host.value.indexOf('omega');
+                host.setSelectionRange(next,next);
+                s.instance.push({id:'eve',name:'Eve'});
+                for(const type of ['dragstart','drop','dragend','input'])host.addEventListener(type,event=>
+                    s.events.push({type:event.type,input:event.inputType??null,trusted:event.isTrusted}));
+                const pos = host.value.indexOf(word);
+                host.setSelectionRange(pos,pos+word.length);
+                const rect=host.getBoundingClientRect(),style=getComputedStyle(host);
+                const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d');
+                ctx.font=style.font;
+                const left=rect.left+host.clientLeft+parseFloat(style.paddingLeft);
+                const y=Math.round(rect.top+host.clientTop+parseFloat(style.paddingTop)+16);
+                return {from:{x:Math.round(left+ctx.measureText(host.value.slice(0,pos+2)).width),y},
+                    to:{x:Math.round(word==='omega'?left+1:left+ctx.measureText(host.value).width+8),y}};
+            `,[word]);
+            const dx = points.to.x > points.from.x ? 20 : -20;
+            await request(base + '/actions','POST',{actions:[{type:'pointer',id:'mouse',
+                parameters:{pointerType:'mouse'},actions:[
+                    {type:'pointerMove',origin:'viewport',duration:0,...points.from},
+                    {type:'pointerDown',button:0},
+                    {type:'pointerMove',origin:'viewport',duration:80,x:points.from.x+dx,y:points.from.y},
+                    {type:'pause',duration:80},
+                    {type:'pointerMove',origin:'viewport',duration:150,...points.to},
+                    {type:'pause',duration:80},
+                    {type:'pointerUp',button:0},
+                ]}]});
+            const read = () => execute(`
+                const s=window.__dragHistory;
+                return {text:s.host.value,mentions:s.instance.getMentions(),events:s.events};
+            `);
+            const before = 'alpha @Bob middle @Eve omega';
+            const after = {alpha:' @Bob middle @Eve omegaalpha',middle:'alpha @Bob  @Eve omegamiddle',
+                omega:'omegaalpha @Bob middle @Eve '}[word];
+            const valid = state => isDeepStrictEqual(state.mentions,['Bob','Eve'].map(name=>({
+                id:name.toLowerCase(),name,start:state.text.indexOf('@'+name),end:state.text.indexOf('@'+name)+name.length+1,
+            })));
+            const moved = await waitFor(read,state=>state.text===after && state.events.some(e=>e.type==='dragend'&&e.trusted),
+                'Native selected text did not move');
+            assert(valid(moved),'Internal move discarded unrelated saved mentions: '+JSON.stringify(moved));
+            await sendKeys('\uE009z\uE000');
+            const undone = await waitFor(read,state=>state.text===before,'Native drag undo did not restore original text');
+            await sendKeys('\uE009\uE008z\uE000');
+            const redone = await waitFor(read,state=>state.text===after,'Native drag redo did not restore moved text');
+            const inputTypes=redone.events.filter(e=>e.type==='input'&&e.trusted).map(e=>e.input);
+            assert(valid(undone)&&valid(redone)&&
+                isDeepStrictEqual(inputTypes,['deleteByDrag','insertFromDrop','historyUndo','historyRedo']),
+                'Native drag history discarded unaffected mentions: '+JSON.stringify({word,moved,undone,redone}));
+            await execute('window.__dragHistory.instance.destroy()');
+            dragHistoryChecks++;
+        }
+        console.log(`MentionJS ${BROWSER} ${BUNDLE} native drag history: ${dragHistoryChecks} cases passed`);
+    }
+
     await execute('window.__browserSmokePassed = true; return true;');
     console.log(`MentionJS ${BROWSER} ${BUNDLE} smoke tests passed`);
 } catch (error) {

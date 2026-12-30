@@ -138,3 +138,139 @@ describe('Textarea queries distinguish a new trigger from committed metadata', (
         } finally { instance.destroy(); }
     });
 });
+
+describe('Textarea native move history preserves unrelated committed metadata', () => {
+    function fixture() {
+        const {editor,instance} = setup(false);
+        editor.value = 'alpha middle omega';
+        editor.setSelectionRange(6, 6);
+        instance.push({id:'bob',name:'Bob'});
+        const next = editor.value.indexOf('omega');
+        editor.setSelectionRange(next, next);
+        instance.push({id:'eve',name:'Eve'});
+        const input = (type, start, end, replacement) => {
+            editor.setSelectionRange(start, end);
+            const event = new InputEvent('beforeinput', {bubbles:true,cancelable:true,inputType:type,data:replacement});
+            editor.dispatchEvent(event);
+            if (!event.defaultPrevented) {
+                editor.setRangeText(replacement, start, end, 'end');
+                editor.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:type,data:replacement}));
+            }
+        };
+        const move = (start, end, destination) => {
+            const moved = editor.value.slice(start, end);
+            editor.setSelectionRange(start, end);
+            editor.dispatchEvent(new Event('dragstart', {bubbles:true,cancelable:true}));
+            editor.dispatchEvent(new Event('drop', {bubbles:true,cancelable:true}));
+            input('deleteByDrag',start,end,'');
+            input('insertFromDrop',destination,destination,moved);
+            editor.dispatchEvent(new Event('dragend',{bubbles:true}));
+        };
+        const history = (type, value) => {
+            editor.dispatchEvent(new InputEvent('beforeinput',{bubbles:true,cancelable:true,inputType:type}));
+            editor.value = value;
+            editor.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:type}));
+        };
+        const expectSaved = (names=['Bob','Eve']) => expect(instance.getMentions()).toEqual(
+            names.map(name=>({
+                id:name.toLowerCase(),name,
+                start:editor.value.indexOf('@'+name),end:editor.value.indexOf('@'+name)+name.length+1,
+            }))
+        );
+        return {editor,instance,input,move,history,expectSaved};
+    }
+
+    it.each(['alpha','middle','omega'])('preserves both IDs through native history after moving %s', word => {
+        const {editor,instance,move,history,expectSaved} = fixture();
+        try {
+            const before = editor.value;
+            const start = before.indexOf(word);
+            move(start,start+word.length,word==='omega'?0:before.length-word.length);
+            const after = editor.value;
+            expect(after).not.toBe(before);
+            expectSaved();
+            history('historyUndo',before);
+            expectSaved();
+            history('historyRedo',after);
+            expectSaved();
+        } finally { instance.destroy(); }
+    });
+
+    it('replays multiple moves across ordinary history and repeated round trips', () => {
+        const {editor,instance,input,move,history,expectSaved} = fixture();
+        try {
+            const first = editor.value;
+            move(0,5,first.length-5);
+            const second = editor.value;
+            const start = second.indexOf('middle');
+            move(start,start+6,0);
+            const third = editor.value;
+            input('insertText',third.length,third.length,'!');
+            const fourth = editor.value;
+            expectSaved();
+            for (const value of [third,second,first]) {
+                history('historyUndo',value);
+                expectSaved();
+            }
+            for (const value of [second,third,fourth]) {
+                history('historyRedo',value);
+                expectSaved();
+            }
+            for (const value of [third,second,first]) {
+                history('historyUndo',value);
+                expectSaved();
+            }
+        } finally { instance.destroy(); }
+    });
+
+    it('never restores an ID discarded when the selected token itself was moved', () => {
+        const {editor,instance,move,history,expectSaved} = fixture();
+        try {
+            const before = editor.value;
+            const start = before.indexOf('@Bob');
+            move(start,start+4,before.length-4);
+            const after = editor.value;
+            expectSaved(['Eve']);
+            history('historyUndo',before);
+            expectSaved(['Eve']);
+            history('historyRedo',after);
+            expectSaved(['Eve']);
+        } finally { instance.destroy(); }
+    });
+
+    it('does not use move history to infer identity after silent assignment', () => {
+        const {editor,instance,move,history,expectSaved} = fixture();
+        try {
+            const before = editor.value;
+            move(0,5,before.length-5);
+            const after = editor.value;
+            expectSaved();
+            editor.value = before; // no native history evidence
+            expect(instance.getMentions()).toEqual([]);
+            history('historyRedo',after);
+            expect(instance.getMentions()).toEqual([]);
+        } finally { instance.destroy(); }
+    });
+
+    it('leaves ordinary external drop and its native history unchanged', () => {
+        const {editor,instance,input,history,expectSaved} = fixture();
+        try {
+            const before = editor.value;
+            editor.dispatchEvent(new Event('drop',{bubbles:true,cancelable:true}));
+            input('insertFromDrop',0,0,'outside ');
+            const after = editor.value;
+            expectSaved();
+            history('historyUndo',before);
+            expectSaved();
+            history('historyRedo',after);
+            expectSaved();
+        } finally { instance.destroy(); }
+    });
+
+    it('removes its drag lifecycle listeners when destroyed', () => {
+        const {editor,instance} = fixture();
+        const remove = vi.spyOn(editor,'removeEventListener');
+        instance.destroy();
+        expect(remove.mock.calls.map(args=>args[0])).toEqual(expect.arrayContaining(['dragstart','drop','dragend']));
+    });
+});

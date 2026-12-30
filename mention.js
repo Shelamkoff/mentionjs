@@ -823,8 +823,12 @@
             this._value = initialValue;
             this._trigger = trigger;
             this._edit = null;
+            this._intent = null;
             this._mentions = [];
             this._dismissedTrigger = null;
+            this._drag = null;
+            this._undoMoves = [];
+            this._redoMoves = [];
         }
 
         get dismissedTriggerStart() {
@@ -835,13 +839,102 @@
             this._dismissedTrigger = start === null ? null : { start, end: start + this._trigger.length };
         }
 
+        beginDrag(element, event) {
+            this.sync(element);
+            const start = element.selectionStart;
+            const end = element.selectionEnd;
+            this._drag = start < end ? { value: element.value, start, end, event } : null;
+        }
+
+        noteDrop(event) {
+            if (this._drag) this._drag.drop = event;
+        }
+
+        endDrag() {
+            this._drag = null;
+        }
+
+        resetMoveHistory() {
+            this._drag = null;
+            this._undoMoves.length = 0;
+            this._redoMoves.length = 0;
+        }
+
+        _recordMove(type, edit, previousText, text) {
+            const drag = this._drag;
+            if (!drag) return;
+            if (!edit || drag.event.defaultPrevented || !drag.drop || drag.drop.defaultPrevented) {
+                this.endDrag();
+                return;
+            }
+            if (type === 'deleteByDrag' && drag.value === previousText &&
+                drag.start === edit.start && drag.end === edit.end &&
+                text === previousText.slice(0, edit.start) + previousText.slice(edit.end)) {
+                drag.deleted = text;
+                return;
+            }
+            if (type === 'insertFromDrop' && drag.deleted === previousText && edit.start === edit.end) {
+                const moved = drag.value.slice(drag.start, drag.end);
+                if (text === previousText.slice(0, edit.start) + moved + previousText.slice(edit.start) &&
+                    drag.value !== text) {
+                    // A native internal drag is two edits but one history
+                    // transaction. Record only its verified reversible move.
+                    this._undoMoves.push({
+                        before: drag.value, after: text,
+                        from: drag.start, to: edit.start, length: moved.length,
+                    });
+                }
+            }
+            this.endDrag();
+        }
+
+        _projectMove(range, from, to, length) {
+            // Remove, then insert at the recorded post-deletion position.
+            // Never revive metadata for a token touched by either edit.
+            if (range.start < from + length && range.end > from) return null;
+            const shift = range.start >= from + length ? length : 0;
+            let start = range.start - shift;
+            let end = range.end - shift;
+            if (end > to) {
+                if (start < to) return null;
+                start += length;
+                end += length;
+            }
+            return { start, end };
+        }
+
+        _replayMove(type, previousText, text) {
+            if (type !== 'historyUndo' && type !== 'historyRedo') return false;
+            const undo = type === 'historyUndo';
+            const source = undo ? this._undoMoves : this._redoMoves;
+            const target = undo ? this._redoMoves : this._undoMoves;
+            const move = source.at(-1);
+            if (!move || previousText !== (undo ? move.after : move.before) ||
+                text !== (undo ? move.before : move.after)) return false;
+
+            const from = undo ? move.to : move.from;
+            const to = undo ? move.from : move.to;
+            const project = range => this._projectMove(range, from, to, move.length);
+            this._mentions = this._mentions.flatMap(mention => {
+                const range = project(mention);
+                return range ? [{ ...mention, ...range }] : [];
+            });
+            if (this._dismissedTrigger) this._dismissedTrigger = project(this._dismissedTrigger);
+            source.pop();
+            target.push(move);
+            return true;
+        }
+
         captureEdit(element, event) {
             // A form reset or host assignment may change value without an
             // input event. Reconcile that real edit before capturing the
             // next native range, so retyping the old text cannot revive an
             // ID lost between the two edits.
             this._edit = null;
+            this._intent = null;
             this.sync(element);
+            if (event.defaultPrevented) return;
+            this._intent = { value: element.value, event };
             const inputType = event.inputType || '';
             const supported = new Set([
                 'insertText',
@@ -852,9 +945,10 @@
                 'deleteContentBackward',
                 'deleteContentForward',
                 'deleteByCut',
+                'deleteByDrag',
             ]);
 
-            if (event.defaultPrevented || !supported.has(inputType)) {
+            if (!supported.has(inputType)) {
                 this._edit = null;
                 return;
             }
@@ -882,6 +976,9 @@
             const text = element.value;
             const previousText = this._value ?? '';
             const delta = text.length - previousText.length;
+            const intent = this._intent?.event.defaultPrevented ? null : this._intent;
+            const type = intent?.value === previousText ? intent.event.inputType : '';
+            if (previousText !== text && !type) this.resetMoveHistory();
             // A host listener can cancel beforeinput after our listener returns.
             // Its selection then describes an intention, not a committed edit.
             let edit = this._edit?.event.defaultPrevented ? null : this._edit;
@@ -892,7 +989,7 @@
             // A caret can itself be moved by host code, so discard this
             // evidence rather than assigning identity to a new inferred range.
             if (edit?.value === previousText && delta < 0 && edit.end - edit.start === -delta &&
-                ['deleteContentBackward', 'deleteContentForward', 'deleteByCut'].includes(edit.event.inputType)) {
+                ['deleteContentBackward', 'deleteContentForward', 'deleteByCut', 'deleteByDrag'].includes(edit.event.inputType)) {
                 const caret = element.selectionStart;
                 if (Number.isInteger(caret) && caret === element.selectionEnd && caret !== edit.start) edit = null;
             }
@@ -912,56 +1009,64 @@
                     text.startsWith(previousText.substring(0, edit.start)) &&
                     text.endsWith(suffix);
 
-                const project = ({ start, end }, ranges = this._mentions) => ranges.flatMap((mention) => {
-                    if (mention.end <= start) {
-                        return [{ mention, start: mention.start, end: mention.end }];
-                    }
-                    if (mention.start >= end) {
-                        return [{
-                            mention,
-                            start: mention.start + delta,
-                            end: mention.end + delta,
-                        }];
-                    }
-                    return [];
-                });
+                if (!this._replayMove(type, previousText, text)) {
+                    const project = ({ start, end }, ranges = this._mentions) => ranges.flatMap((mention) => {
+                        if (mention.end <= start) {
+                            return [{ mention, start: mention.start, end: mention.end }];
+                        }
+                        if (mention.start >= end) {
+                            return [{
+                                mention,
+                                start: mention.start + delta,
+                                end: mention.end + delta,
+                            }];
+                        }
+                        return [];
+                    });
 
-                const primaryEdit = this._resolveEdit(previousText, text, trustedEdit ? edit : null);
-                const alternateEdit = trustedEdit ? null : this._resolveEditFromEnd(previousText, text);
-                const primary = project(primaryEdit);
+                    const primaryEdit = this._resolveEdit(previousText, text, trustedEdit ? edit : null);
+                    const alternateEdit = trustedEdit ? null : this._resolveEditFromEnd(previousText, text);
+                    const primary = project(primaryEdit);
 
-                if (trustedEdit) {
-                    this._mentions = primary.map(({ mention, start, end }) => ({
-                        ...mention, start, end,
-                    }));
-                } else {
-                    // Without a trustworthy beforeinput range, identical text can
-                    // match different original mentions. Keep metadata only if
-                    // both possible edit alignments preserve the same source.
-                    const alternate = project(alternateEdit);
-                    const positions = new Map(
-                        alternate.map((item) => [item.mention, item])
-                    );
-                    this._mentions = primary
-                        .filter((item) => {
-                            const candidate = positions.get(item.mention);
-                            return candidate &&
-                                candidate.start === item.start &&
-                                candidate.end === item.end;
-                        })
-                        .map(({ mention, start, end }) => ({ ...mention, start, end }));
+                    if (trustedEdit) {
+                        this._mentions = primary.map(({ mention, start, end }) => ({
+                            ...mention, start, end,
+                        }));
+                    } else {
+                        // Without a trustworthy beforeinput range, identical text can
+                        // match different original mentions. Keep metadata only if
+                        // both possible edit alignments preserve the same source.
+                        const alternate = project(alternateEdit);
+                        const positions = new Map(
+                            alternate.map((item) => [item.mention, item])
+                        );
+                        this._mentions = primary
+                            .filter((item) => {
+                                const candidate = positions.get(item.mention);
+                                return candidate &&
+                                    candidate.start === item.start &&
+                                    candidate.end === item.end;
+                            })
+                            .map(({ mention, start, end }) => ({ ...mention, start, end }));
+                    }
+
+                    // Escape dismisses the original trigger, not whichever
+                    // character later occupies its offset. Apply the same
+                    // proven edit range (and ambiguous alignment check) without
+                    // adding the dismissed trigger to committed metadata.
+                    if (this._dismissedTrigger) {
+                        const tracked = [this._dismissedTrigger];
+                        const kept = project(primaryEdit, tracked)[0];
+                        const other = alternateEdit ? project(alternateEdit, tracked)[0] : kept;
+                        this._dismissedTrigger = kept && other && kept.start === other.start && kept.end === other.end
+                            ? { start: kept.start, end: kept.end } : null;
+                    }
                 }
-
-                // Escape dismisses the original trigger, not whichever
-                // character later occupies its offset. Apply the same
-                // proven edit range (and ambiguous alignment check) without
-                // adding the dismissed trigger to committed metadata.
-                if (this._dismissedTrigger) {
-                    const tracked = [this._dismissedTrigger];
-                    const kept = project(primaryEdit, tracked)[0];
-                    const other = alternateEdit ? project(alternateEdit, tracked)[0] : kept;
-                    this._dismissedTrigger = kept && other && kept.start === other.start && kept.end === other.end
-                        ? { start: kept.start, end: kept.end } : null;
+                if (type === 'historyUndo' || type === 'historyRedo') {
+                    this.endDrag();
+                } else {
+                    this._redoMoves.length = 0;
+                    this._recordMove(type, trustedEdit ? edit : null, previousText, text);
                 }
             }
             if (this._dismissedTrigger && text.substring(this._dismissedTrigger.start, this._dismissedTrigger.end) !== this._trigger) {
@@ -976,6 +1081,7 @@
                     textareaMentionText(this._trigger, mention.name)
             ));
 
+            if (!this._mentions.length && !this._dismissedTrigger) this.resetMoveHistory();
             this.acknowledge(text);
         }
 
@@ -986,6 +1092,7 @@
         }
 
         replaceRange(start, end, replacementLength, mention) {
+            this.resetMoveHistory();
             const delta = replacementLength - (end - start);
 
             this._mentions = this._mentions.filter(
@@ -1015,6 +1122,7 @@
         acknowledge(value) {
             this._value = value;
             this._edit = null;
+            this._intent = null;
         }
 
         containsTrigger(start) {
@@ -1028,6 +1136,7 @@
         clear() {
             this._mentions = [];
             this.setDismissedTrigger(null);
+            this.resetMoveHistory();
             this.acknowledge('');
         }
 
@@ -1319,6 +1428,12 @@
                 this._h.beforeinput = (e) => this._onTextareaBeforeInput(e);
                 this._h.input = (event) => this._onTextareaInput(event);
                 this._h.keydown = (e) => this._onTextareaKeydown(e);
+                this._h.dragstart = onHost(e => this._textareaMentions.beginDrag(this._el, e));
+                this._h.drop = onHost(e => this._textareaMentions.noteDrop(e));
+                this._h.dragend = onHost(() => this._textareaMentions.endDrag());
+                this._el.addEventListener('dragstart', this._h.dragstart);
+                this._el.addEventListener('drop', this._h.drop);
+                this._el.addEventListener('dragend', this._h.dragend);
                 this._el.addEventListener('beforeinput', this._h.beforeinput);
                 this._el.addEventListener('input', this._h.input);
                 this._el.addEventListener('keydown', this._h.keydown);
@@ -1346,7 +1461,8 @@
         }
 
         _unbindElementEvents() {
-            const names = ['compositionend', 'compositionstart', 'beforeinput', 'input', 'keydown', 'blur'];
+            const names = ['compositionend', 'compositionstart', 'beforeinput', 'input', 'keydown', 'blur',
+                'dragstart', 'drop', 'dragend'];
             runCleanups(names.map(name => () => {
                 if (this._h[name]) this._el.removeEventListener(name, this._h[name]);
             }));
@@ -3707,6 +3823,7 @@
             this._destroyed = true;
 
             this._textareaMentions?.setDismissedTrigger(null);
+            this._textareaMentions?.resetMoveHistory();
             runCleanups([
                 () => this._unbindElementEvents(),
                 () => this._unbindDocumentClick(),
