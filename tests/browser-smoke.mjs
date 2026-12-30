@@ -1648,6 +1648,42 @@ try {
     // A pending rich-text token must allow the native linebreak intent,
     // including the host's cancellation, rather than consuming Enter.
     // Compare the subsequent text with the same edit in plain native CE.
+    // Firefox serializes a BR followed by block markup differently from
+    // native paragraphs in innerText, even when both occupy the same lines.
+    const richLineReceipt = `
+        const editor = window.__pendingRich.editor;
+        const origin = editor.getBoundingClientRect();
+        const range = document.createRange();
+        const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+        const glyphs = [];
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            for (let i = 0; i < node.length; i++) {
+                const char = node.data[i];
+                if (/\\s/.test(char)) continue;
+                range.setStart(node, i); range.setEnd(node, i + 1);
+                const rect = range.getBoundingClientRect();
+                glyphs.push({char, x: rect.x - origin.x, y: rect.y - origin.y, width: rect.width, height: rect.height});
+            }
+        }
+        const selection = getSelection();
+        const caret = selection.getRangeAt(0).getBoundingClientRect();
+        return {text: editor.innerText, glyphs, lineHeight: parseFloat(getComputedStyle(editor).lineHeight),
+            caret: {collapsed: selection.isCollapsed, x: caret.x - origin.x, y: caret.y - origin.y}};
+    `;
+    const sameTwoRenderedLines = (actual, native) => {
+        const near = (a, b) => Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= .125;
+        const twoLineBreaks = receipt => {
+            const trigger = receipt.glyphs.find(g => g.char === '@');
+            const tail = receipt.glyphs.find(g => g.char === 'z');
+            return trigger && tail && near(receipt.lineHeight, 24) && near(tail.y - trigger.y, 48);
+        };
+        return actual.text.replace(/[\r\n]/g, '') === native.text.replace(/[\r\n]/g, '') &&
+            twoLineBreaks(actual) && twoLineBreaks(native) && actual.glyphs.length === native.glyphs.length &&
+            actual.glyphs.every((glyph, i) => glyph.char === native.glyphs[i].char &&
+                ['x', 'y', 'width', 'height'].every(key => near(glyph[key], native.glyphs[i][key]))) &&
+            actual.caret.collapsed && native.caret.collapsed &&
+            near(actual.caret.x, native.caret.x) && near(actual.caret.y, native.caret.y);
+    };
     for (const previous of [false, true]) {
         for (const [action, key] of [['Enter', '\uE007'], ['Shift+Enter', '\uE008\uE007\uE000']]) {
             for (const mode of ['terminal', 'following', 'existing-br', 'formatted', 'formatted-terminal', 'repeat', 'cancel']) {
@@ -1655,6 +1691,7 @@ try {
                     const [previous, mode, plain] = arguments;
                     const editor = document.getElementById('editor');
                     editor.style.whiteSpace = 'pre-wrap';
+                    editor.style.font = '16px/24px Arial';
                     const prefix = plain ? 'prefix @a' : 'prefix ';
                     if (mode.startsWith('formatted')) editor.innerHTML = '<strong>' + prefix + '</strong>' + (mode === 'formatted' ? 'tail' : '');
                     else if (mode === 'existing-br') editor.innerHTML = prefix + '<br>tail';
@@ -1722,14 +1759,36 @@ try {
                 `);
                 assert(!actual.dropdown && !actual.mentions.length && !actual.selected.length,
                     'Late rich results reopened the released token: ' + JSON.stringify(actual));
+                const rendered = mode === 'repeat' ? await execute(richLineReceipt) : null;
                 await request(base + '/url', 'POST', {url: fixtureUrl});
                 await execute(initialize, [previous, mode, true]);
                 await sendKeys(key);
                 if (mode === 'repeat') await sendKeys(key);
                 await sendKeys('z');
                 const native = await execute("return window.__pendingRich.editor.innerText");
-                assert(actual.text === native, 'Pending rich linebreak changed subsequent native typing: ' +
+                if (mode !== 'repeat') {
+                    assert(actual.text === native, 'Pending rich linebreak changed subsequent native typing: ' +
+                        JSON.stringify({previous, action, mode, actual, native}));
+                    continue;
+                }
+                const nativeRendered = await execute(richLineReceipt);
+                assert(sameTwoRenderedLines(rendered, nativeRendered), 'Pending rich repeat changed actual rendered lines: ' +
+                    JSON.stringify({previous, action, mode, rendered, nativeRendered}));
+                if (action !== 'Enter') assert(actual.text === native, 'Pending rich soft breaks changed native text: ' +
                     JSON.stringify({previous, action, mode, actual, native}));
+                if (!previous && action === 'Enter') {
+                    // Genuine native controls with a missing or extra line
+                    // must fail the geometry oracle, regardless of innerText.
+                    for (const count of [1, 3]) {
+                        await request(base + '/url', 'POST', {url: fixtureUrl});
+                        await execute(initialize, [previous, mode, true]);
+                        for (let i = 0; i < count; i++) await sendKeys(key);
+                        await sendKeys('z');
+                        const wrong = await execute(richLineReceipt);
+                        assert(!sameTwoRenderedLines(rendered, wrong), 'Rendered line oracle accepted ' + count + ' native linebreaks: ' +
+                            JSON.stringify({rendered, wrong}));
+                    }
+                }
             }
         }
     }
