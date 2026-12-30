@@ -494,10 +494,20 @@
             const hasVisualBounds = visual &&
                 [visual.width, visual.height, visual.offsetLeft, visual.offsetTop].every(Number.isFinite) &&
                 visual.width > 0 && visual.height > 0;
-            const vw = hasVisualBounds ? visual.width : window.innerWidth;
-            const vh = hasVisualBounds ? visual.height : window.innerHeight;
-            const viewportLeft = hasVisualBounds ? visual.offsetLeft : 0;
-            const viewportTop = hasVisualBounds ? visual.offsetTop : 0;
+            // At ordinary scale, clientWidth/clientHeight already exclude
+            // layout scrollbars. Preserve the existing layout positioning
+            // when the visual viewport differs only by those scrollbars.
+            const clientWidth = document.documentElement.clientWidth || window.innerWidth;
+            const clientHeight = document.documentElement.clientHeight || window.innerHeight;
+            const visualDiffers = hasVisualBounds && (
+                (Number.isFinite(visual.scale) && visual.scale !== 1) ||
+                visual.offsetLeft !== 0 || visual.offsetTop !== 0 ||
+                Math.round(visual.width) < clientWidth || Math.round(visual.height) < clientHeight
+            );
+            const vw = visualDiffers ? visual.width : window.innerWidth;
+            const vh = visualDiffers ? visual.height : window.innerHeight;
+            const viewportLeft = visualDiffers ? visual.offsetLeft : 0;
+            const viewportTop = visualDiffers ? visual.offsetTop : 0;
             const viewportRight = viewportLeft + vw;
             const viewportBottom = viewportTop + vh;
             const below = Math.max(0, viewportBottom - margin - cursorY);

@@ -1884,3 +1884,45 @@ it('removes a visual viewport listener registered after reentrant destruction', 
         expect(listeners.size).toBe(0);
     } finally { instance?.destroy();instance=null;vi.unstubAllGlobals();vi.restoreAllMocks(); }
 });
+
+it.each(['textarea','contenteditable'])('keeps %s scale-one scrollbar geometry unless the visual area truly shrinks', async mode => {
+    const viewport=new EventTarget();
+    Object.assign(viewport,{width:785,height:600,offsetLeft:0,offsetTop:0,scale:1});
+    vi.stubGlobal('visualViewport',viewport);
+    vi.stubGlobal('innerWidth',800);
+    vi.stubGlobal('innerHeight',600);
+    vi.spyOn(document.documentElement,'clientWidth','get').mockReturnValue(785);
+    vi.spyOn(document.documentElement,'clientHeight','get').mockReturnValue(600);
+    const host=makeHost(mode);
+    try {
+        instance=new MentionJS(host,{debounceDelay:0,searchFunction:async()=>[{id:'alice',name:'Alice'}]});
+        typeTrigger(host);
+        await vi.waitFor(()=>expect(document.querySelector('.mention-dropdown.active')).not.toBeNull());
+        const list=document.querySelector('.mention-dropdown.active'),anchor=mode==='textarea'?host:host.querySelector('span.mention.active');
+        let top=550;
+        vi.spyOn(anchor,'getBoundingClientRect').mockImplementation(()=>({
+            left:650,top,right:685,bottom:top+22,width:35,height:22,
+        }));
+        vi.spyOn(list,'getBoundingClientRect').mockImplementation(()=>{
+            const left=parseFloat(list.style.left)||0,y=parseFloat(list.style.top)||0;
+            return {left,top:y,right:left+220,bottom:y+160,width:220,height:160};
+        });
+        window.dispatchEvent(new Event('resize'));
+        await vi.waitFor(()=>expect(list.getBoundingClientRect().right).toBe(790));
+        expect(list.style.getPropertyValue('--mention-dropdown-available-width')).toBe('');
+        // A genuine visual-only height reduction at scale 1, unlike a
+        // classic layout scrollbar, must use the visible viewport bounds.
+        viewport.height=375;top=330;
+        viewport.dispatchEvent(new Event('resize'));
+        await vi.waitFor(()=>{
+            const rect=list.getBoundingClientRect();
+            expect(rect.right).toBe(775);
+            expect(rect.bottom).toBeLessThanOrEqual(top+5);
+        });
+        expect(list.style.getPropertyValue('--mention-dropdown-available-width')).toBe('765px');
+        viewport.height=600;top=550;
+        viewport.dispatchEvent(new Event('resize'));
+        await vi.waitFor(()=>expect(list.getBoundingClientRect().right).toBe(790));
+        expect(list.style.getPropertyValue('--mention-dropdown-available-width')).toBe('');
+    } finally { instance?.destroy();instance=null;vi.unstubAllGlobals();vi.restoreAllMocks(); }
+});
