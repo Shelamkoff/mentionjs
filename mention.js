@@ -1887,6 +1887,8 @@
             this._compositionChanged = false;
 
             const pendingNativeTrigger = this._nativeTriggerPending;
+            const committedCompositionTrigger = e.data === this._opts.trigger &&
+                (e.type === 'compositionend' || e.inputType === 'insertCompositionText');
             this._nativeTriggerPending = false;
             if (edit && !edit.event.defaultPrevented &&
                 (!e.inputType || e.inputType === edit.event.inputType) &&
@@ -1912,8 +1914,12 @@
             }
 
             if (!span) {
-                if (pendingNativeTrigger) {
-                    const adopted = this._adoptNativeTriggerAtCaret(sel);
+                if (pendingNativeTrigger || committedCompositionTrigger) {
+                    if (this._ui.el || this._mentionSpan) {
+                        this._closeDropdown();
+                        if (this._destroyed || this._ui.el || this._mentionSpan) return;
+                    }
+                    const adopted = this._adoptNativeTriggerAtCaret(window.getSelection());
                     if (adopted) {
                         await this._searchForToken('', { span: adopted });
                         return;
@@ -1924,6 +1930,11 @@
             }
 
             const text = span.textContent || '';
+            // Engines may publish the final composition input on either
+            // side of compositionend. Do not start the adopted empty query
+            // twice if that final event already refers to the same token.
+            if (committedCompositionTrigger && span === this._mentionSpan &&
+                text === this._opts.trigger && this._searchSession.currentQuery === '') return;
 
             // An unrelated input event must not erase a committed mention.
             if (
@@ -2825,7 +2836,8 @@
         }
 
         _adoptNativeTriggerAtCaret(sel) {
-            if (!sel?.isCollapsed || !this._isHostFocused()) return null;
+            if (!sel?.isCollapsed || !sel.rangeCount || !this._isHostFocused() ||
+                !this._ownsEditingRange(sel.getRangeAt(0))) return null;
             const node = sel.anchorNode;
             const offset = sel.anchorOffset;
             const trigger = this._opts.trigger;

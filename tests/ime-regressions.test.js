@@ -170,3 +170,114 @@ for (const mode of ['textarea', 'contenteditable']) {
         expect(instance.getMentions().map(item => item.name)).toEqual(['Alice']);
     });
 }
+
+describe('Mentions initiated by a committed IME trigger', () => {
+    it.each(['textarea', 'contenteditable'].flatMap(mode =>
+        ['@', '石', '💬'].map(trigger => ({ mode, trigger }))))(
+        'starts exactly one query after committing $trigger in $mode',
+        async ({ mode, trigger }) => {
+            const host = document.createElement(mode === 'textarea' ? 'textarea' : 'div');
+            if (mode === 'contenteditable') host.setAttribute('contenteditable', 'true');
+            document.body.append(host);
+            host.focus();
+            const searchFunction = vi.fn().mockResolvedValue([{ id: 1, name: 'Alice' }]);
+            const instance = new MentionJS(host, { trigger, debounceDelay: 0, searchFunction });
+            instances.push(instance);
+
+            host.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+            if (mode === 'textarea') {
+                host.value = trigger;
+                host.setSelectionRange(trigger.length, trigger.length);
+            } else {
+                host.textContent = trigger;
+                selectionAt(host.firstChild, trigger.length);
+            }
+            host.dispatchEvent(new InputEvent('input', {
+                bubbles: true, inputType: 'insertCompositionText', data: trigger, isComposing: true,
+            }));
+            expect(searchFunction).not.toHaveBeenCalled();
+            expect(document.querySelector('.mention-dropdown')).toBeNull();
+
+            host.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: trigger }));
+            await vi.waitFor(() => {
+                expect(searchFunction).toHaveBeenCalledExactlyOnceWith('', null);
+                expect(document.querySelector('.mention-dropdown.active [data-index]')).not.toBeNull();
+            });
+            expect(keydown(host, 'Enter').defaultPrevented).toBe(true);
+            expect(instance.getMentions().map(item => item.name)).toEqual(['Alice']);
+        }
+    );
+
+    it.each(['cancelled', 'mid-word', 'after-focus-loss'])(
+        'does not adopt a provisional or ineligible rich trigger after %s',
+        async scenario => {
+            const host = document.createElement('div'), external = document.createElement('button');
+            host.setAttribute('contenteditable', 'true');
+            document.body.append(host, external);
+            host.focus();
+            const searchFunction = vi.fn().mockResolvedValue([{ id: 1, name: 'Alice' }]);
+            const instance = new MentionJS(host, { searchFunction });
+            instances.push(instance);
+            host.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+            host.textContent = scenario === 'mid-word' ? 'word@' : '@';
+            selectionAt(host.firstChild, host.textContent.length);
+            host.dispatchEvent(new InputEvent('input', {
+                bubbles: true, inputType: 'insertCompositionText', data: '@', isComposing: true,
+            }));
+            if (scenario === 'cancelled') {
+                host.textContent = '';
+                selectionAt(host, 0);
+            } else if (scenario === 'after-focus-loss') external.focus();
+            host.dispatchEvent(new CompositionEvent('compositionend', {
+                bubbles: true, data: scenario === 'cancelled' ? '' : '@',
+            }));
+            await Promise.resolve();
+            expect(searchFunction).not.toHaveBeenCalled();
+            expect(host.querySelector('span.mention')).toBeNull();
+        }
+    );
+
+    it('coalesces a final input when compositionend already adopted the trigger', async () => {
+        const host = document.createElement('div');
+        host.setAttribute('contenteditable', 'true');
+        document.body.append(host);
+        host.focus();
+        const searchFunction = vi.fn().mockResolvedValue([{ id: 1, name: 'Alice' }]);
+        const instance = new MentionJS(host, { searchFunction });
+        instances.push(instance);
+        host.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+        host.textContent = '@';
+        selectionAt(host.firstChild, 1);
+        host.dispatchEvent(new InputEvent('input', {
+            bubbles: true, inputType: 'insertCompositionText', data: '@', isComposing: true,
+        }));
+        host.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '@' }));
+        host.dispatchEvent(new InputEvent('input', {
+            bubbles: true, inputType: 'insertCompositionText', data: '@', isComposing: false,
+        }));
+        await vi.waitFor(() => {
+            expect(searchFunction).toHaveBeenCalledExactlyOnceWith('', null);
+            expect(document.querySelector('.mention-dropdown.active [data-index]')).not.toBeNull();
+        });
+        expect(host.querySelectorAll('span.mention.active')).toHaveLength(1);
+    });
+
+    it('can adopt a final non-composing input after compositionend', async () => {
+        const host = document.createElement('div');
+        host.setAttribute('contenteditable', 'true');
+        document.body.append(host);
+        host.focus();
+        const searchFunction = vi.fn().mockResolvedValue([]);
+        const instance = new MentionJS(host, { searchFunction });
+        instances.push(instance);
+        host.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+        host.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '@' }));
+        host.textContent = '@';
+        selectionAt(host.firstChild, 1);
+        host.dispatchEvent(new InputEvent('input', {
+            bubbles: true, inputType: 'insertCompositionText', data: '@', isComposing: false,
+        }));
+        await vi.waitFor(() => expect(searchFunction).toHaveBeenCalledExactlyOnceWith('', null));
+        expect(host.querySelector('span.mention.active').textContent).toBe('@');
+    });
+});

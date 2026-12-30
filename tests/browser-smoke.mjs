@@ -4076,6 +4076,76 @@ try {
     }
     console.log(`MentionJS ${BROWSER} ${BUNDLE} silent textarea baseline: 3 native cases passed`);
 
+    if (BROWSER === 'chrome') {
+        // A custom grapheme trigger can itself be entered using an IME.
+        // Begin search only after the actual composition has committed.
+        const cdp = (cmd, params) => request(base + '/goog/cdp/execute', 'POST', { cmd, params });
+        for (const kind of ['textarea', 'rich']) for (const [trigger, scenario] of [
+            ['@', 'commit'], ['石', 'commit'], ['💬', 'commit'],
+            ['@', 'mid-word'], ['@', 'cancel'],
+        ]) {
+            await execute(`
+                const [kind, trigger, scenario] = arguments;
+                const host = document.createElement(kind === 'textarea' ? 'textarea' : 'div');
+                if (kind === 'rich') host.contentEditable = 'true';
+                host.style.cssText = 'position:fixed;top:10px;left:10px;width:300px;min-height:44px;background:white';
+                document.body.append(host);
+                const state = window.__initialImeTrigger = { host, queries: [], events: [] };
+                state.instance = new MentionJS(host, {
+                    trigger, debounceDelay: 0,
+                    searchFunction: async query => { state.queries.push(query); return [{ id: 1, name: 'Alice' }]; },
+                });
+                host.addEventListener('input', event => state.events.push([event.inputType, event.isComposing, event.isTrusted]));
+                host.focus();
+                if (scenario === 'mid-word') {
+                    if (kind === 'textarea') { host.value = 'word'; host.setSelectionRange(4,4); }
+                    else { host.textContent = 'word'; window.getSelection().collapse(host.firstChild, 4); }
+                }
+            `, [kind, trigger, scenario]);
+            try {
+                await cdp('Input.imeSetComposition', {
+                    text: trigger, selectionStart: trigger.length, selectionEnd: trigger.length,
+                });
+                await sleep(50);
+                const draft = await execute(`
+                    const s = window.__initialImeTrigger;
+                    return { queries: s.queries, dropdown: !!document.querySelector('.mention-dropdown') };
+                `);
+                assert(!draft.dropdown && draft.queries.length === 0,
+                    'Provisional initial trigger opened a search: ' + JSON.stringify({ kind, trigger, draft }));
+                if (scenario === 'cancel') {
+                    await cdp('Input.imeSetComposition', { text: '', selectionStart: 0, selectionEnd: 0 });
+                } else await cdp('Input.insertText', { text: trigger });
+
+                if (scenario === 'commit') {
+                    await waitFor(() => execute('return !!document.querySelector(".mention-dropdown.active [data-index]")'),
+                        Boolean, 'Committed initial IME trigger did not open suggestions');
+                    const query = await execute('return window.__initialImeTrigger.queries');
+                    assert(isDeepStrictEqual(query, ['']), 'Committed trigger searched more than once: ' + JSON.stringify(query));
+                    await sendKeys('\uE007');
+                    const accepted = await execute('return window.__initialImeTrigger.instance.getMentions()');
+                    assert(accepted.length === 1 && accepted[0].name === 'Alice',
+                        'Committed IME trigger did not produce the chosen mention');
+                } else {
+                    await sleep(50);
+                    const result = await execute(`
+                        const s = window.__initialImeTrigger;
+                        return { queries: s.queries, dropdown: !!document.querySelector('.mention-dropdown'),
+                            mentions: s.instance.getMentions() };
+                    `);
+                    assert(isDeepStrictEqual(result, { queries: [], dropdown: false, mentions: [] }),
+                        'Canceled or mid-word trigger opened suggestions: ' + JSON.stringify({ kind, trigger, scenario, result }));
+                }
+                const events = await execute('return window.__initialImeTrigger.events');
+                assert(events.some(([type, composing, trusted]) => type === 'insertCompositionText' && composing && trusted),
+                    'IME initial trigger did not exercise a native composition input');
+            } finally {
+                await execute('const s = window.__initialImeTrigger; s.instance.destroy(); s.host.remove(); delete window.__initialImeTrigger;');
+            }
+        }
+        console.log(`MentionJS ${BROWSER} ${BUNDLE} initial IME trigger: 10 native cases passed`);
+    }
+
     await execute('window.__browserSmokePassed = true; return true;');
     console.log(`MentionJS ${BROWSER} ${BUNDLE} smoke tests passed`);
 } catch (error) {

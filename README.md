@@ -289,7 +289,7 @@ User-driven suggestions cannot edit a read-only or disabled textarea (including 
 
 When application code assigns `textarea.value`, `getMentions()`, `push()`, and the next native edit reconcile the saved ranges. If identical text makes the original mention ambiguous, the library drops that ID.
 
-Contenteditable mentions are spans with `data-mention-id` and `data-mention-name`. Editing the text inside a saved mention invalidates its ID. A canceled browser-managed `beforeinput` does not discard the ID or start a search. Typing next to a mention, including through an IME, preserves the ID. In both modes, inserting before `,;!?` preserves the existing punctuation spacing.
+Contenteditable mentions are spans with `data-mention-id` and `data-mention-name`. Editing the text inside a saved mention invalidates its ID. A canceled browser-managed `beforeinput` does not discard the ID or start a search. Typing next to a mention, including through an IME, preserves the ID. A trigger entered through an IME opens suggestions only when composition commits the trigger at an eligible caret. In both modes, inserting before `,;!?` preserves the existing punctuation spacing.
 
 ## Browser support
 
