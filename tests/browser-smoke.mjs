@@ -4438,6 +4438,69 @@ try {
         console.log(`MentionJS ${BROWSER} ${BUNDLE} adjacent native paste: ${adjacentPasteChecks} cases passed`);
     }
 
+
+    // A native Promise has already assimilated a provider's result. Forward
+    // valid settled arrays and page objects through the cancellation/debounce
+    // bridge without probing their nonthenable accessor a second time.
+    let settledProviderChecks = 0;
+    for (const editor of ['textarea', 'editor'])
+    for (const shape of ['array', 'object'])
+    for (const phase of ['initial', 'nonempty', 'continuation']) {
+        await request(base + '/url', 'POST', {url:fixtureUrl});
+        await execute(`
+            const [editor,shape,phase] = arguments;
+            const host = document.getElementById(editor);
+            host.focus();
+            const s = window.__settledProvider = {host,reads:0,calls:[],selected:[],warnings:[]};
+            console.warn = (...args) => s.warnings.push(String(args[0]));
+            s.instance = new MentionJS(host,{
+                debounceDelay:0,
+                searchFunction(query,page) {
+                    s.calls.push([query,page]);
+                    const guarded = phase === 'initial' ||
+                        (phase === 'nonempty' && query === 'b') ||
+                        (phase === 'continuation' && page === 'next');
+                    if (!guarded) return Promise.resolve({
+                        items:[{id:'alice',name:'Alice'}],
+                        nextPageUrl:phase === 'continuation' ? 'next' : null,
+                    });
+                    const items = [{id:'bob',name:'Bob'}];
+                    const result = shape === 'array' ? items : {items,nextPageUrl:null};
+                    Object.defineProperty(result,'then',{get(){
+                        if (++s.reads === 1) return undefined;
+                        throw new Error('fulfilled search result re-inspected');
+                    }});
+                    return Promise.resolve(result);
+                },
+                onMentionSelect:item => s.selected.push(item),
+            });
+        `,[editor,shape,phase]);
+        await sendKeys('@');
+        if (phase !== 'initial') {
+            await waitFor(() => execute('return document.querySelector(".mention-dropdown.active [role=option]")?.textContent'),
+                value => value?.includes('Alice'), 'Initial provider row did not appear');
+            await sendKeys(phase === 'nonempty' ? 'b' : '\uE015');
+        }
+        await waitFor(() => execute('return [...document.querySelectorAll(".mention-dropdown.active [role=option]")].some(row=>row.textContent.includes("Bob"))'),
+            Boolean,'Already fulfilled provider data was not rendered');
+        if (phase === 'continuation') await sendKeys('\uE015');
+        await sendKeys('\uE007');
+        const result = await execute(`
+            const s = window.__settledProvider;
+            return {reads:s.reads,calls:s.calls,selected:s.selected,warnings:s.warnings,
+                text:s.host.value ?? s.host.textContent, mentions:s.instance.getMentions()};
+        `);
+        const calls = phase === 'initial' ? [['',null]] : phase === 'nonempty' ? [['',null],['b',null]] : [['',null],['','next']];
+        const saved = editor === 'textarea' ? {id:'bob',name:'Bob',start:0,end:4} : {id:'bob',name:'Bob'};
+        assert(result.reads === 1 && result.warnings.length === 0 &&
+            isDeepStrictEqual(result.calls,calls) && isDeepStrictEqual(result.selected,[{id:'bob',name:'Bob'}]) &&
+            isDeepStrictEqual(result.mentions,[saved]) && result.text.replaceAll('\u00a0',' ') === '@Bob ',
+            'Settled provider result was not forwarded unchanged: ' + JSON.stringify({editor,shape,phase,result}));
+        await execute('window.__settledProvider.instance.destroy()');
+        settledProviderChecks++;
+    }
+    console.log(`MentionJS ${BROWSER} ${BUNDLE} settled provider data: ${settledProviderChecks} native cases passed`);
+
     await execute('window.__browserSmokePassed = true; return true;');
     console.log(`MentionJS ${BROWSER} ${BUNDLE} smoke tests passed`);
 } catch (error) {

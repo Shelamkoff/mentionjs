@@ -630,7 +630,7 @@
 
             const execute = async () => {
                 if (requestId !== this._requestId) return null;
-                if (!this._options.searchFunction) return { items: [], nextPageUrl: null };
+                if (!this._options.searchFunction) return { value: { items: [], nextPageUrl: null } };
 
                 this._cancelActiveRequest();
                 if (requestId !== this._requestId) return null;
@@ -653,9 +653,12 @@
                             args.push({ signal: controller?.signal });
                         }
 
+                        // Carry settled data in an internal envelope so the
+                        // cancellation and debounce Promises do not assimilate
+                        // the provider's fulfilled value a second time.
                         Promise.resolve(
                             searchFunction(...args)
-                        ).then(resolve, reject);
+                        ).then(value => resolve({ value }), reject);
                     });
                 } finally {
                     if (this._activeController === controller) {
@@ -667,10 +670,10 @@
                 }
             };
 
-            let raw;
+            let outcome;
             try {
                 if (!nextPageUrl && query.trim() !== '') {
-                    raw = await new Promise((resolve, reject) => {
+                    outcome = await new Promise((resolve, reject) => {
                         this._debounceReject = reject;
                         // Native timers wrap longer delays to near-zero. Only
                         // rearm the current query, accounting for late wakeups.
@@ -698,7 +701,7 @@
                         schedule(delay);
                     });
                 } else {
-                    raw = await execute();
+                    outcome = await execute();
                 }
             } catch (err) {
                 if (err === SEARCH_CANCELLED || requestId !== this._requestId) return null;
@@ -712,6 +715,7 @@
 
             if (requestId !== this._requestId) return null;
 
+            const raw = outcome?.value;
             try {
                 const isArrayResult = Array.isArray(raw);
                 const isObjectResult =

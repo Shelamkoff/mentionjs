@@ -402,3 +402,65 @@ it('resets the active class when cached custom rows change selection on a new qu
     expect(instance.getMentions()).toEqual([{ id: 2, name: 'Bob', start: 0, end: 4 }]);
     expect(selected).toHaveBeenCalledExactlyOnceWith({ id: 2, name: 'Bob' });
 });
+
+describe('settled provider data is not re-assimilated', () => {
+    it.each([
+        ['array', 'initial'], ['object', 'initial'],
+        ['array', 'nonempty'], ['object', 'nonempty'],
+        ['array', 'continuation'], ['object', 'continuation'],
+    ])('accepts a fulfilled %s result during %s search', async (shape, phase) => {
+        let reads = 0;
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const lookup = vi.fn((query, page) => {
+            const guarded = phase === 'initial' ||
+                (phase === 'nonempty' && query === 'b') ||
+                (phase === 'continuation' && page === 'next');
+            if (!guarded) {
+                return Promise.resolve({
+                    items: [{ id: 1, name: 'Alice' }],
+                    nextPageUrl: phase === 'continuation' ? 'next' : null,
+                });
+            }
+
+            const items = [{ id: 2, name: 'Bob' }];
+            const result = shape === 'array' ? items : { items, nextPageUrl: null };
+            Object.defineProperty(result, 'then', {
+                get() {
+                    if (++reads === 1) return undefined;
+                    throw new Error('fulfilled search result re-inspected');
+                },
+            });
+            return Promise.resolve(result);
+        });
+        const { field, instance } = makeTextarea({ debounceDelay: 0, searchFunction: lookup });
+        field.focus();
+        typeQuery(field, '');
+
+        if (phase !== 'initial') {
+            await vi.waitFor(() => expect(document.querySelector('[role="option"]')?.textContent).toContain('Alice'));
+            if (phase === 'nonempty') typeQuery(field, 'b');
+            else {
+                // jsdom has no layout/scrollIntoView. Exercise the public
+                // keyboard action while supplying only the missing DOM method.
+                document.querySelector('[role="option"]').scrollIntoView = vi.fn();
+                field.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', cancelable: true, bubbles: true }));
+            }
+        }
+
+        const bob = await vi.waitFor(() => {
+            const option = Array.from(document.querySelectorAll('[role="option"]'))
+                .find(row => row.textContent.includes('Bob'));
+            expect(option).toBeTruthy();
+            return option;
+        });
+        expect(reads).toBe(1);
+        expect(warn).not.toHaveBeenCalled();
+        expect(lookup).toHaveBeenLastCalledWith(
+            phase === 'nonempty' ? 'b' : '',
+            phase === 'continuation' ? 'next' : null
+        );
+        bob.click();
+        expect(field.value).toBe('@Bob ');
+        expect(instance.getMentions()).toEqual([{ id: 2, name: 'Bob', start: 0, end: 4 }]);
+    });
+});
