@@ -3982,6 +3982,60 @@ try {
     }
     console.log(`MentionJS ${BROWSER} ${BUNDLE} trigger deletion caret: 6 native cases passed`);
 
+    // A selected portion of a saved mention is an ordinary native edit.
+    // The host can cancel beforeinput; successful edits must retain native
+    // paragraph/BR structure and retire only the selected mention identity.
+    for (const [key, inputType] of [['\uE007', 'insertParagraph'], ['\uE008\uE007\uE000', 'insertLineBreak']])
+    for (const cancel of [false, true]) {
+        const original = '<span class="mention" data-mention-id="same" data-mention-name="Alice">@Alice</span> tail <span class="mention" data-mention-id="same" data-mention-name="Alice">@Alice</span>';
+        await execute(`
+            const editor = document.createElement('div');
+            editor.contentEditable = 'true';
+            editor.style.cssText = 'position:fixed;top:10px;left:10px;width:300px;min-height:44px;background:white';
+            editor.innerHTML = arguments[0];
+            document.body.append(editor);
+            const state = window.__selectedLineBreak = { editor, events: [] };
+            state.instance = new MentionJS(editor);
+            const cancel = arguments[1];
+            editor.addEventListener('beforeinput', event => {
+                state.events.push(['before', event.inputType, event.defaultPrevented, event.isTrusted]);
+                if (cancel) event.preventDefault();
+            });
+            editor.addEventListener('input', event => state.events.push(['input', event.inputType, event.isTrusted]));
+            editor.focus();
+            const text = editor.querySelector('span.mention').firstChild;
+            const selection = window.getSelection(), range = document.createRange();
+            range.setStart(text, 2); range.setEnd(text, 4);
+            selection.removeAllRanges(); selection.addRange(range);
+        `, [original, cancel]);
+        try {
+            await sendKeys(key);
+            const actual = await execute(`
+                const s = window.__selectedLineBreak;
+                return { html: s.editor.innerHTML, text: s.editor.textContent,
+                    mentions: s.instance.getMentions(), stamps: s.editor.querySelectorAll('[data-mention-id]').length,
+                    breaks: s.editor.querySelectorAll('br').length, events: s.events,
+                    selection: window.getSelection().toString() };
+            `);
+            const expectedEvents = [['before', inputType, false, true]];
+            if (!cancel) expectedEvents.push(['input', inputType, true]);
+            assert(isDeepStrictEqual(actual.events, expectedEvents),
+                'Selected line break did not follow native cancellation/input: ' + JSON.stringify({ inputType, cancel, actual }));
+            if (cancel) {
+                assert(actual.html === original && actual.stamps === 2 && actual.selection === 'li',
+                    'Canceled selected line break changed the saved mentions: ' + JSON.stringify(actual));
+            } else {
+                assert(actual.text === '@Ace tail @Alice' && actual.stamps === 1 &&
+                    isDeepStrictEqual(actual.mentions, [{ id: 'same', name: 'Alice' }]) &&
+                    (inputType !== 'insertLineBreak' || actual.breaks > 0),
+                    'Selected line break damaged text, layout, or another mention: ' + JSON.stringify(actual));
+            }
+        } finally {
+            await execute('const s = window.__selectedLineBreak; s.instance.destroy(); s.editor.remove(); delete window.__selectedLineBreak;');
+        }
+    }
+    console.log(`MentionJS ${BROWSER} ${BUNDLE} selected native line breaks: 4 cases passed`);
+
     await execute('window.__browserSmokePassed = true; return true;');
     console.log(`MentionJS ${BROWSER} ${BUNDLE} smoke tests passed`);
 } catch (error) {

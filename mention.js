@@ -1812,6 +1812,14 @@
             const edit = {
                 span, event, text: span.textContent,
                 editorText: selected ? this._el.textContent : null,
+                lineBreak: selected && ['insertParagraph', 'insertLineBreak'].includes(event.inputType)
+                    ? {
+                        markup: span.innerHTML,
+                        id: span.dataset.mentionId,
+                        name: span.dataset.mentionName,
+                        tokenId: span.id,
+                        existing: new Set(this._el.querySelectorAll('span.mention')),
+                    } : null,
                 timeout: null,
             };
             this._nativeMentionEdit = edit;
@@ -1825,6 +1833,39 @@
             this._nativeMentionEdit = null;
             if (edit) clearTimeout(edit.timeout);
             return edit;
+        }
+
+        _retireNativeLineBreakFragments(edit) {
+            const lineBreak = edit.lineBreak;
+            if (!lineBreak || (this._inDOM(edit.span) && edit.span.innerHTML === lineBreak.markup)) return false;
+
+            // Native paragraph insertion may split a selected inline span
+            // and clone its attributes. Retire only the edited span and
+            // newly cloned fragments, never another occurrence of its ID.
+            for (const fragment of this._el.querySelectorAll('span.mention')) {
+                if (!this._ownsEditingNode(fragment)) continue;
+                const clone = !lineBreak.existing.has(fragment) && (
+                    lineBreak.id !== undefined
+                        ? fragment.dataset.mentionId === lineBreak.id && fragment.dataset.mentionName === lineBreak.name &&
+                            fragment.textContent !== this._opts.trigger + lineBreak.name
+                        : fragment.dataset.mentionId === undefined && (
+                            lineBreak.tokenId
+                                ? fragment.id === lineBreak.tokenId
+                                : fragment.dataset.mentionjsToken === 'true' && fragment.classList.contains('active')
+                        )
+                );
+                if (fragment !== edit.span && !clone) continue;
+                if (lineBreak.id === undefined && fragment.id === lineBreak.tokenId) fragment.removeAttribute('id');
+                delete fragment.dataset.mentionId;
+                delete fragment.dataset.mentionName;
+                delete fragment.dataset.mentionjsToken;
+                fragment.classList.remove('mention', 'active');
+                if (this._mentionSpan === fragment) this._mentionSpan = null;
+            }
+            if (this._mentionSpan === edit.span) this._mentionSpan = null;
+            // Keep the browser's new blocks, BRs, inline wrappers and caret.
+            this._closeDropdown(false);
+            return true;
         }
 
         async _onContentEditableInput(e) {
@@ -1841,6 +1882,9 @@
 
             const pendingNativeTrigger = this._nativeTriggerPending;
             this._nativeTriggerPending = false;
+            if (edit && !edit.event.defaultPrevented &&
+                (!e.inputType || e.inputType === edit.event.inputType) &&
+                this._retireNativeLineBreakFragments(edit)) return;
             const sel = window.getSelection();
             const span = this._getMentionSpan(sel);
 
@@ -1935,6 +1979,8 @@
                         'insertFromPaste',
                         'insertFromDrop',
                         'insertReplacementText',
+                        'insertParagraph',
+                        'insertLineBreak',
                     ].includes(e.inputType)
                 );
 
@@ -2164,6 +2210,9 @@
             }
 
             if (e.key === 'Enter') {
+                // A noncollapsed range is a native replacement, not a
+                // request to commit a suggestion or move after a saved span.
+                if (sel && !sel.isCollapsed) return;
                 // A pending query has no visible result to accept. Let the
                 // native linebreak intent reach beforeinput, including host
                 // cancellation, rather than swallowing the editing key.

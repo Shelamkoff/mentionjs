@@ -300,3 +300,129 @@ describe('removing a trigger-only token keeps its former editing position', () =
         }
     );
 });
+
+describe('native line breaks replace a selection inside a saved mention', () => {
+    it.each(['insertParagraph', 'insertLineBreak'].flatMap(inputType =>
+        [false, true].map(cancel => ({ inputType, cancel }))))(
+        'leaves $inputType to the browser and host cancellation (cancel=$cancel)',
+        ({ inputType, cancel }) => {
+            const { editor, instance } = createEditor(
+                `${mention('same', 'Alice')} tail ${mention('same', 'Alice')}`
+            );
+            const [selected, other] = editor.querySelectorAll('span.mention');
+            const selection = window.getSelection();
+            selection.setBaseAndExtent(selected.firstChild, 2, selected.firstChild, 4);
+            const key = new KeyboardEvent('keydown', {
+                key: 'Enter', shiftKey: inputType === 'insertLineBreak', bubbles: true, cancelable: true,
+            });
+            editor.dispatchEvent(key);
+            expect(key.defaultPrevented).toBe(false);
+            expect(selection.toString()).toBe('li');
+            if (cancel) editor.addEventListener('beforeinput', event => event.preventDefault(), { once: true });
+            const event = edit(editor, inputType);
+            expect(event.defaultPrevented).toBe(cancel);
+            expect(selection.toString()).toBe('li');
+            if (cancel) {
+                expect(editor.querySelector('br')).toBeNull();
+                expect(instance.getMentions()).toEqual([{ id: 'same', name: 'Alice' }, { id: 'same', name: 'Alice' }]);
+                return;
+            }
+
+            // Model the two native structures independently of the library:
+            // paragraph splits/clones inline markup, Shift+Enter inserts BR.
+            selected.firstChild.data = '@A';
+            if (inputType === 'insertLineBreak') {
+                selected.append(document.createElement('br'), document.createTextNode('ce'));
+                setCaret(selected.lastChild, 0);
+            } else {
+                const fragment = selected.cloneNode(false);
+                fragment.textContent = 'ce';
+                const block = document.createElement('div');
+                selected.after(block);
+                block.append(fragment, block.nextSibling);
+                setCaret(fragment.firstChild, 0);
+            }
+            editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType }));
+            expect(editor.textContent).toBe('@Ace tail @Alice');
+            expect(instance.getMentions()).toEqual([{ id: 'same', name: 'Alice' }]);
+            expect(editor.querySelectorAll('[data-mention-id]')).toHaveLength(1);
+            expect(other.classList.contains('mention')).toBe(true);
+            expect(selected.classList.contains('mention')).toBe(false);
+            expect(editor.querySelectorAll('span.active')).toHaveLength(0);
+            if (inputType === 'insertLineBreak') expect(selected.querySelector('br')).not.toBeNull();
+            else expect(editor.querySelector(':scope > div > span').textContent).toBe('ce');
+        }
+    );
+});
+
+it('keeps new valid occurrences with the same identity during a native selected paragraph edit', () => {
+    const { editor, instance } = createEditor(mention('same', 'Alice'));
+    const selected = editor.firstElementChild, selection = window.getSelection();
+    selection.setBaseAndExtent(selected.firstChild, 2, selected.firstChild, 4);
+    expect(edit(editor, 'insertParagraph').defaultPrevented).toBe(false);
+
+    const remainder = selected.cloneNode(false);
+    remainder.textContent = 'ce';
+    selected.firstChild.data = '@A';
+    const block = document.createElement('div');
+    selected.after(block);
+    block.append(remainder);
+    // A surrounding editor may also insert a valid mention while processing
+    // the same native edit. Its ID is not a unique DOM-node identity.
+    const hostInserted = document.createElement('span');
+    hostInserted.className = 'mention';
+    hostInserted.dataset.mentionId = 'same';
+    hostInserted.dataset.mentionName = 'Alice';
+    hostInserted.textContent = '@Alice';
+    editor.append(hostInserted);
+    setCaret(remainder.firstChild, 0);
+    editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertParagraph' }));
+    expect(instance.getMentions()).toEqual([{ id: 'same', name: 'Alice' }]);
+    expect(hostInserted.classList.contains('mention')).toBe(true);
+    expect(editor.querySelectorAll('[data-mention-id]')).toHaveLength(1);
+});
+
+it('does not retire the saved mention when a host redirects the selected line break outside it', () => {
+    const { editor, instance } = createEditor(`${mention('kept', 'Alice')} tail`);
+    const selected = editor.firstElementChild, selection = window.getSelection();
+    selection.setBaseAndExtent(selected.firstChild, 2, selected.firstChild, 4);
+    expect(edit(editor, 'insertLineBreak').defaultPrevented).toBe(false);
+    const tail = editor.lastChild;
+    const breakNode = document.createElement('br');
+    tail.after(breakNode);
+    const after = document.createTextNode('rest');
+    breakNode.after(after);
+    setCaret(after, 0);
+    editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertLineBreak' }));
+    expect(instance.getMentions()).toEqual([{ id: 'kept', name: 'Alice' }]);
+    expect(selected.classList.contains('mention')).toBe(true);
+});
+
+it('retires clones of an edited, pending mention with no provisional ID after a selected paragraph', () => {
+    const { editor, instance } = createEditor(mention('old', 'Alice'));
+    const token = editor.firstElementChild, text = token.firstChild;
+    setCaret(text, 2);
+    editor.dispatchEvent(new InputEvent('beforeinput', {
+        bubbles: true, cancelable: true, inputType: 'insertText', data: 'x',
+    }));
+    text.data = '@Axlice';
+    setCaret(text, 3);
+    editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'x' }));
+    expect(token.classList.contains('active')).toBe(true);
+    expect(token.id).toBe('');
+    expect(token.dataset.mentionId).toBeUndefined();
+
+    window.getSelection().setBaseAndExtent(text, 2, text, 4);
+    expect(edit(editor, 'insertParagraph').defaultPrevented).toBe(false);
+    const clone = token.cloneNode(false);
+    clone.textContent = 'ice';
+    token.firstChild.data = '@A';
+    const block = document.createElement('div');
+    token.after(block);
+    block.append(clone);
+    setCaret(clone.firstChild, 0);
+    editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertParagraph' }));
+    expect(editor.textContent).toBe('@Aice');
+    expect(editor.querySelector('span.mention, span.active, [data-mentionjs-token]')).toBeNull();
+    expect(instance.getMentions()).toEqual([]);
+});
