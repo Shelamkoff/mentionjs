@@ -5681,6 +5681,44 @@ describe('MentionJS text insertion before a committed inline mention', () => {
 });
 
 describe('MentionJS native paragraph edits at saved mention boundaries', () => {
+    for (const boundary of ['span', 'text']) {
+        for (const inputType of ['insertParagraph', 'insertLineBreak']) {
+            for (const cancel of [false, true]) {
+                it(`keeps ${inputType} before a saved mention from its ${boundary} boundary (cancel: ${cancel})`, () => {
+                    const editor = document.createElement('div');
+                    editor.contentEditable = 'true';
+                    editor.setAttribute('contenteditable', 'true');
+                    document.body.appendChild(editor);
+                    const mention = new MentionJS(editor);
+                    mention.push({ id: 'preserved', name: 'Bob' });
+                    editor.focus();
+                    const span = editor.querySelector('span.mention');
+                    const original = editor.innerHTML;
+                    setCaret(boundary === 'span' ? span : span.firstChild, 0);
+                    const events = [];
+                    editor.addEventListener('beforeinput', event => {
+                        if (cancel) event.preventDefault();
+                    }, { capture: true });
+                    editor.addEventListener('input', event => events.push(event.inputType));
+                    const key = new KeyboardEvent('keydown', { key: 'Enter',
+                        shiftKey: inputType === 'insertLineBreak', bubbles: true, cancelable: true });
+                    editor.dispatchEvent(key);
+                    expect(key.defaultPrevented).toBe(false);
+                    expect(editor.innerHTML).toBe(original);
+                    beforeInput(editor, inputType);
+                    expect(mention.getMentions()).toEqual([{ id: 'preserved', name: 'Bob' }]);
+                    if (cancel) {
+                        expect(editor.innerHTML).toBe(original);
+                        expect(events).toEqual([]);
+                    } else {
+                        expect(span.previousSibling?.nodeName).toBe('BR');
+                        expect(events).toEqual([inputType]);
+                    }
+                    mention.destroy();
+                });
+            }
+        }
+    }
     for (const boundary of ['editor', 'span', 'text-node', 'line-break']) {
         it('prevents native Enter from cloning saved mention metadata at ' + boundary, () => {
             const editor = document.createElement('div');

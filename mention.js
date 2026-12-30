@@ -2287,6 +2287,14 @@
                 }
 
                 if (span) {
+                    // A zero text offset is the same caret position as the
+                    // outside boundary before a saved mention. Let native
+                    // beforeinput handle it (including host cancellation and
+                    // the distinction between Enter and Shift+Enter).
+                    if (span.hasAttribute('data-mention-id') &&
+                        span.hasAttribute('data-mention-name') &&
+                        span.textContent === this._opts.trigger + span.dataset.mentionName &&
+                        this._textOffsetInMention(span, sel) === 0) return;
                     e.preventDefault();
                     setCaretAfterNode(span);
                     if (this._insertBr(window.getSelection())) {

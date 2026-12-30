@@ -4228,6 +4228,54 @@ try {
     }
     console.log(`MentionJS ${BROWSER} ${BUNDLE} scaled root anchor: ${rootGeometryChecks} native cases passed`);
 
+    // Equivalent collapsed caret representations immediately before a
+    // committed mention must place the same new line before that mention.
+    let savedBoundaryChecks = 0;
+    for (const boundary of ['outside', 'span', 'text'])
+    for (const [key, inputType] of [['\uE007', 'insertParagraph'], ['\uE008\uE007\uE000', 'insertLineBreak']])
+    for (const cancel of [false, true]) {
+        await request(base + '/url', 'POST', { url: fixtureUrl });
+        const initial = await execute(`
+            const editor = document.getElementById('editor');
+            editor.style.cssText = 'width:400px;line-height:24px;font-size:16px';
+            const state = window.__savedBoundary = {editor, events:[]};
+            state.instance = new MentionJS(editor);
+            editor.focus();
+            state.instance.push({id:'preserved',name:'Bob'});
+            const span = editor.querySelector('span.mention');
+            state.span = span;
+            editor.addEventListener('beforeinput', event => {
+                state.events.push(['before',event.inputType,event.isTrusted]);
+                if (arguments[1]) event.preventDefault();
+            }, {capture:true});
+            editor.addEventListener('input', event => state.events.push(['input',event.inputType]));
+            const range = document.createRange(), selection = window.getSelection();
+            if (arguments[0] === 'outside') range.setStartBefore(span);
+            else range.setStart(arguments[0] === 'span' ? span : span.firstChild,0);
+            range.collapse(true); selection.removeAllRanges(); selection.addRange(range);
+            return {html:editor.innerHTML, top:span.getBoundingClientRect().top};
+        `, [boundary,cancel]);
+        await sendKeys(key);
+        const actual = await execute(`
+            const {editor,span,instance,events} = window.__savedBoundary;
+            const selection = window.getSelection();
+            return {html:editor.innerHTML, top:span.getBoundingClientRect().top,
+                before:span.previousSibling?.nodeName ?? null, same:editor.querySelector('span.mention') === span,
+                collapsed:selection.isCollapsed, mentions:instance.getMentions(), events};
+        `);
+        const expectedEvents = [['before', inputType, true]];
+        if (!cancel) expectedEvents.push(['input', inputType]);
+        assert(actual.same && actual.collapsed &&
+            isDeepStrictEqual(actual.mentions,[{id:'preserved',name:'Bob'}]) &&
+            isDeepStrictEqual(actual.events,expectedEvents) &&
+            (cancel ? actual.html === initial.html && actual.top === initial.top :
+                actual.before === 'BR' && Math.abs(actual.top-initial.top-24) < 1),
+            'Saved mention start line-break boundary mismatch: ' + JSON.stringify({boundary,inputType,cancel,initial,actual}));
+        await execute('window.__savedBoundary.instance.destroy()');
+        savedBoundaryChecks++;
+    }
+    console.log(`MentionJS ${BROWSER} ${BUNDLE} saved mention start line breaks: ${savedBoundaryChecks} native cases passed`);
+
     await execute('window.__browserSmokePassed = true; return true;');
     console.log(`MentionJS ${BROWSER} ${BUNDLE} smoke tests passed`);
 } catch (error) {
