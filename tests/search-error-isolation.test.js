@@ -273,6 +273,32 @@ it('reports a rejected selection callback without losing the committed mention',
     expect(warn).toHaveBeenCalledWith('MentionJS: onMentionSelect failed', failure);
 });
 
+it.each(['promise', 'thenable'])('ignores a fulfilled selection callback %s value', async kind => {
+    let reads = 0;
+    const value = { saved: true };
+    Object.defineProperty(value, 'then', { get() { reads++; return undefined; } });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const onMentionSelect = vi.fn(() => kind === 'promise'
+        ? Promise.resolve(value)
+        : { then(resolve) { resolve(value); } });
+    const { field, instance } = makeTextarea({
+        searchFunction: async () => [{ id: 1, name: 'Alice' }],
+        onMentionSelect,
+    });
+    field.focus();
+    typeQuery(field, '');
+    await vi.waitFor(() => expect(document.querySelector('[role="option"]')).toBeTruthy());
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    // Allow the callback's native Promise resolution and attached reactions
+    // to settle. Its fulfilled value is intentionally not part of this API.
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(onMentionSelect).toHaveBeenCalledExactlyOnceWith({ id: 1, name: 'Alice' });
+    expect(field.value).toBe('@Alice ');
+    expect(instance.getMentions()).toEqual([{ id: 1, name: 'Alice', start: 0, end: 6 }]);
+    expect(reads).toBe(1);
+    expect(warn).not.toHaveBeenCalled();
+});
+
 it('contains asynchronous warning failures during a provider outage', async () => {
     const original = console.warn;
     let reports = 0;

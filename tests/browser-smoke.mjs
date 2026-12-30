@@ -4501,6 +4501,56 @@ try {
     }
     console.log(`MentionJS ${BROWSER} ${BUNDLE} settled provider data: ${settledProviderChecks} native cases passed`);
 
+    // Selection callbacks have no meaningful fulfilled value. Observe a
+    // rejection without forwarding a successful result through another Promise.
+    let settledSelectionChecks = 0;
+    for (const editor of ['textarea', 'editor'])
+    for (const kind of ['promise', 'thenable']) {
+        await request(base + '/url', 'POST', {url:fixtureUrl});
+        await execute(`
+            const [editor,kind] = arguments;
+            const host = document.getElementById(editor);
+            host.focus();
+            const s = window.__settledSelection = {host,reads:0,selected:[],warnings:[],unhandled:[]};
+            window.addEventListener('unhandledrejection', event => {
+                s.unhandled.push(String(event.reason));
+                event.preventDefault();
+            });
+            console.warn = (...args) => s.warnings.push(String(args[0]));
+            s.instance = new MentionJS(host,{
+                debounceDelay:0,
+                searchFunction:async () => [{id:'bob',name:'Bob'}],
+                onMentionSelect(item) {
+                    s.selected.push(item);
+                    const value = {saved:true};
+                    Object.defineProperty(value,'then',{get(){
+                        if (++s.reads === 1) return undefined;
+                        throw new Error('fulfilled selection callback re-inspected');
+                    }});
+                    return kind === 'promise' ? Promise.resolve(value) : {then(resolve){resolve(value)}};
+                },
+            });
+        `,[editor,kind]);
+        await sendKeys('@');
+        await waitFor(() => execute('return !!document.querySelector(".mention-dropdown.active [role=option]")'),
+            Boolean,'Selection callback fixture did not render');
+        await sendKeys('\uE007');
+        await sleep(100);
+        const result = await execute(`
+            const s = window.__settledSelection;
+            return {reads:s.reads,selected:s.selected,warnings:s.warnings,unhandled:s.unhandled,
+                text:s.host.value ?? s.host.textContent,mentions:s.instance.getMentions()};
+        `);
+        const saved = editor === 'textarea' ? {id:'bob',name:'Bob',start:0,end:4} : {id:'bob',name:'Bob'};
+        assert(result.reads === 1 && result.warnings.length === 0 && result.unhandled.length === 0 &&
+            isDeepStrictEqual(result.selected,[{id:'bob',name:'Bob'}]) &&
+            isDeepStrictEqual(result.mentions,[saved]) && result.text.replaceAll('\u00a0',' ') === '@Bob ',
+            'Selection callback fulfillment escaped its observation boundary: ' + JSON.stringify({editor,kind,result}));
+        await execute('window.__settledSelection.instance.destroy()');
+        settledSelectionChecks++;
+    }
+    console.log(`MentionJS ${BROWSER} ${BUNDLE} settled selection callback: ${settledSelectionChecks} native cases passed`);
+
     await execute('window.__browserSmokePassed = true; return true;');
     console.log(`MentionJS ${BROWSER} ${BUNDLE} smoke tests passed`);
 } catch (error) {

@@ -2616,7 +2616,7 @@
                 if (typeof this._opts.onMentionSelect === 'function') {
                     const result = this._opts.onMentionSelect({ id: data.id, name: data.name });
                     if (result !== undefined) {
-                        void Promise.resolve(result).catch(error => warnSafely('MentionJS: onMentionSelect failed', error));
+                        void Promise.resolve(result).then(() => {}, error => warnSafely('MentionJS: onMentionSelect failed', error));
                     }
                 }
             } finally {
