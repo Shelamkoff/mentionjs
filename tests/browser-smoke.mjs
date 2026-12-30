@@ -4036,6 +4036,46 @@ try {
     }
     console.log(`MentionJS ${BROWSER} ${BUNDLE} selected native line breaks: 4 cases passed`);
 
+    // Silent value assignments and native form resets precede the next
+    // real beforeinput. Retyping removed text must never resurrect its ID.
+    for (const mode of ['assignment', 'form-reset', 'untouched-prefix']) {
+        await execute(`
+            const form = document.createElement('form'), editor = document.createElement('textarea');
+            form.style.cssText = 'position:fixed;top:10px;left:10px;background:white';
+            editor.style.cssText = 'width:300px;min-height:44px';
+            editor.defaultValue = '@Alic @Bob ';
+            form.append(editor); document.body.append(form);
+            const state = window.__silentBase = { form, editor, events: [] };
+            state.instance = new MentionJS(editor);
+            editor.focus(); editor.setSelectionRange(0, editor.value.length);
+            state.instance.push({ id: 1, name: 'Alice' });
+            state.instance.push({ id: 2, name: 'Bob' });
+            if (arguments[0] === 'assignment') editor.value = '@Alic @Bob ';
+            else if (arguments[0] === 'form-reset') form.reset();
+            else editor.value = 'new @Alice @Bob ';
+            if (arguments[0] === 'untouched-prefix') editor.setSelectionRange(0, 4);
+            else editor.setSelectionRange(5, 5);
+            // Do not call getMentions() until after the native edit.
+            editor.addEventListener('beforeinput', event => state.events.push([event.inputType, event.isTrusted]));
+        `, [mode]);
+        try {
+            await sendKeys(mode === 'untouched-prefix' ? '\uE003' : 'e');
+            const actual = await execute(`
+                const s = window.__silentBase;
+                return { value: s.editor.value, mentions: s.instance.getMentions(), events: s.events };
+            `);
+            const bob = { id: 2, name: 'Bob', start: 7, end: 11 };
+            const records = mode === 'untouched-prefix'
+                ? [{ id: 1, name: 'Alice', start: 0, end: 6 }, bob] : [bob];
+            const type = mode === 'untouched-prefix' ? 'deleteContentBackward' : 'insertText';
+            assert(isDeepStrictEqual(actual, { value: '@Alice @Bob ', mentions: records, events: [[type, true]] }),
+                'Silent host edit restored the wrong mention identity: ' + JSON.stringify({ mode, actual }));
+        } finally {
+            await execute('const s = window.__silentBase; s.instance.destroy(); s.form.remove(); delete window.__silentBase;');
+        }
+    }
+    console.log(`MentionJS ${BROWSER} ${BUNDLE} silent textarea baseline: 3 native cases passed`);
+
     await execute('window.__browserSmokePassed = true; return true;');
     console.log(`MentionJS ${BROWSER} ${BUNDLE} smoke tests passed`);
 } catch (error) {

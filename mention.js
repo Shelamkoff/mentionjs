@@ -779,6 +779,12 @@
         }
 
         captureEdit(element, event) {
+            // A form reset or host assignment may change value without an
+            // input event. Reconcile that real edit before capturing the
+            // next native range, so retyping the old text cannot revive an
+            // ID lost between the two edits.
+            this._edit = null;
+            this.sync(element);
             const inputType = event.inputType || '';
             const supported = new Set([
                 'insertText',

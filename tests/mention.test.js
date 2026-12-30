@@ -6055,3 +6055,49 @@ describe('MentionJS textarea native editability', () => {
         } finally { mention.destroy(); }
     });
 });
+
+describe('MentionJS reconciles silent host edits before the next native textarea edit', () => {
+    it.each(['assignment', 'form-reset'])(
+        'does not revive a removed mention ID when typing restores its text after %s',
+        mode => {
+            const form = document.createElement('form');
+            const textarea = document.createElement('textarea');
+            textarea.defaultValue = '@Alic @Bob ';
+            form.append(textarea);
+            document.body.append(form);
+            const mention = new MentionJS(textarea);
+            try {
+                textarea.focus();
+                textarea.setSelectionRange(0, textarea.value.length);
+                mention.push({ id: 1, name: 'Alice' });
+                mention.push({ id: 2, name: 'Bob' });
+                expect(textarea.value).toBe('@Alice @Bob ');
+
+                if (mode === 'assignment') textarea.value = '@Alic @Bob ';
+                else form.reset();
+                textarea.setSelectionRange(5, 5);
+                expect(beforeInput(textarea, 'insertText', 'e').defaultPrevented).toBe(false);
+                textarea.setRangeText('e', 5, 5, 'end');
+                input(textarea);
+
+                expect(textarea.value).toBe('@Alice @Bob ');
+                expect(mention.getMentions()).toEqual([{ id: 2, name: 'Bob', start: 7, end: 11 }]);
+            } finally { mention.destroy(); }
+        }
+    );
+
+    it('preserves an untouched mention when typing removes a silently added prefix', () => {
+        const textarea = document.createElement('textarea');
+        document.body.append(textarea);
+        const mention = new MentionJS(textarea);
+        try {
+            mention.push({ id: 1, name: 'Alice' });
+            textarea.value = 'new @Alice ';
+            textarea.setSelectionRange(0, 4);
+            expect(beforeInput(textarea, 'deleteContentBackward').defaultPrevented).toBe(false);
+            textarea.setRangeText('', 0, 4, 'end');
+            input(textarea);
+            expect(mention.getMentions()).toEqual([{ id: 1, name: 'Alice', start: 0, end: 6 }]);
+        } finally { mention.destroy(); }
+    });
+});
