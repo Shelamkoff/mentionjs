@@ -504,6 +504,7 @@ it('resets the active class when cached custom rows change selection on a new qu
 describe('settled provider data is not re-assimilated', () => {
     it.each([
         ['array', 'initial'], ['object', 'initial'],
+        ['foreign array', 'initial'],
         ['array', 'nonempty'], ['object', 'nonempty'],
         ['array', 'continuation'], ['object', 'continuation'],
     ])('accepts a fulfilled %s result during %s search', async (shape, phase) => {
@@ -521,14 +522,14 @@ describe('settled provider data is not re-assimilated', () => {
             }
 
             const items = [{ id: 2, name: 'Bob' }];
-            const result = shape === 'array' ? items : { items, nextPageUrl: null };
+            const result = shape === 'object' ? { items, nextPageUrl: null } : items;
             Object.defineProperty(result, 'then', {
                 get() {
                     if (++reads === 1) return undefined;
                     throw new Error('fulfilled search result re-inspected');
                 },
             });
-            return Promise.resolve(result);
+            return shape === 'foreign array' ? runInNewContext('Promise.resolve(result)', { result }) : Promise.resolve(result);
         });
         const { field, instance } = makeTextarea({ debounceDelay: 0, searchFunction: lookup });
         field.focus();

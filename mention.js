@@ -52,17 +52,19 @@
         if (errors.length) throw errors[0];
     }
 
-    function observeIgnoredResult(result, onRejected) {
-        if (result === undefined) return;
-        const ignore = () => {};
+    function observeResult(result, onFulfilled, onRejected) {
         try {
             // Observe native Promises in any realm without forwarding
-            // their already-assimilated, unused fulfillment value.
-            Promise.prototype.then.call(result, ignore, onRejected);
+            // their already-assimilated fulfillment value.
+            Promise.prototype.then.call(result, onFulfilled, onRejected);
         } catch (_) {
             // Ordinary thenables still use native assimilation.
-            void Promise.resolve(result).then(ignore, onRejected);
+            void Promise.resolve(result).then(onFulfilled, onRejected);
         }
+    }
+
+    function observeIgnoredResult(result, onRejected) {
+        if (result !== undefined) observeResult(result, () => {}, onRejected);
     }
 
     function warnSafely(message, detail) {
@@ -688,9 +690,7 @@
                         // Carry settled data in an internal envelope so the
                         // cancellation and debounce Promises do not assimilate
                         // the provider's fulfilled value a second time.
-                        Promise.resolve(
-                            searchFunction(...args)
-                        ).then(value => resolve({ value }), reject);
+                        observeResult(searchFunction(...args), value => resolve({ value }), reject);
                     });
                 } finally {
                     if (this._activeController === controller) {
