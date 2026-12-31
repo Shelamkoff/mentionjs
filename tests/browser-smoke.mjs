@@ -4834,6 +4834,9 @@ try {
     // popup is already positioned. Resize the visible box without displacing
     // its caret anchor or leaving its selected row inaccessible.
     if (BROWSER==='chrome') {
+        // The capped case needs more room above the caret than the 250px
+        // reserved below it. Headless Chrome can default to a 437px viewport.
+        await request(base+'/window/rect','POST',{width:1000,height:800});
         let lateRowChecks=0;
         for(const editor of ['textarea','editor']){
             for(const position of ['above','below','capped','right']){
